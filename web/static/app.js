@@ -307,7 +307,7 @@ function drawChatFrame() {
   $('#chat').replaceChildren(h('header', {}, h('h2', {}, 'Deck chat'), h('div', {class: 'row'},
     h('button', {class: 'quiet', onclick: () => ask('Start a new chat? The agent forgets this one, the suggestions stay.', 'New chat', async () => { await api(`/decks/${current}/chat/new`, 'POST'); chatDrawn = ''; await pollChat(); })}, 'New'),
     h('button', {class: 'quiet', onclick: () => toggleChat(false)}, 'Close'))),
-    h('label', {class: 'model'}, 'Model', h('select', {id: 'model', onchange: e => api('/chat/model', 'PUT', {model: e.target.value}).catch(() => {})})),
+    h('label', {class: 'model'}, 'Model', h('select', {id: 'model', onchange: e => api('/chat/model', 'PUT', {model: e.target.value}).catch(() => {})})), h('p', {id: 'usage', class: 'dim small'}),
     h('div', {id: 'log', role: 'log'}), h('form', {onsubmit: async e => {
       e.preventDefault();
       const say = text.value.trim();
@@ -331,6 +331,9 @@ async function pollChat() {
   if (now !== chatDrawn) {
     chatDrawn = now;
     $('#model').replaceChildren(...Object.entries(c.models).map(([v, t]) => h('option', {value: v, selected: v === c.model}, t)));
+    const used = [['five_hour', '5 hours'], ['seven_day', 'week']].filter(([k]) => c.usage[k]?.utilization != null)
+      .map(([k, name]) => `${pct(c.usage[k].utilization)} of the ${name} (resets ${new Date(c.usage[k].resetsAt * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'})})`);
+    $('#usage').textContent = used.length ? 'Claude plan used: ' + used.join(', ') : '';
     const log = $('#log'), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80, first = !log.childElementCount;
     const rows = [];
     for (const m of c.messages) {
@@ -340,7 +343,7 @@ async function pollChat() {
     if (c.partial) rows.push(h('div', {class: 'msg assistant'}, ...prose(c.partial)));
     if (c.busy) rows.push(h('p', {class: 'did'}, (c.doing || 'Writing') + '…'));
     if (c.error) rows.push(h('p', {class: 'bad'}, c.error));
-    if (!c.enabled) rows.push(h('p', {}, 'The chat needs an Anthropic API key. Add it to the stack in Portainer as ANTHROPIC_API_KEY and redeploy.'));
+    if (!c.enabled) rows.push(h('p', {}, 'The chat needs your Claude account. Run "claude setup-token" on a computer with Claude Code, add the token to the stack in Portainer as CLAUDE_CODE_OAUTH_TOKEN and redeploy.'));
     else if (!rows.length) rows.push(h('p', {class: 'dim'}, 'The agent sees this deck, its playtests and your collection. Tell it what you want: a theme, a power level, a budget, cards that must stay.'));
     log.replaceChildren(...rows);
     if (atEnd || first) log.scrollTop = log.scrollHeight;

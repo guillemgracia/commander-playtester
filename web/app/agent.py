@@ -1,11 +1,18 @@
-"""The deck advisor: one Claude chat per deck, with tools over the deck, the collection and the playtests."""
+"""The deck advisor: one Claude chat per deck, with tools over the deck, the collection and the playtests.
+
+It runs on Claude Code through the Agent SDK, so the owner can sign in with their own Claude plan or with an API key.
+"""
+import asyncio
 import json
 import logging
 import os
 import threading
 import time
+from datetime import datetime
+from pathlib import Path
 
-import anthropic
+from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ClaudeSDKError, RateLimitEvent, ResultMessage,
+                              SdkMcpTool, StreamEvent, TextBlock, ToolUseBlock, create_sdk_mcp_server)
 from pydantic import BaseModel, Field, ValidationError
 
 from . import decks as dk
@@ -13,11 +20,12 @@ from .stats import summarize
 
 log = logging.getLogger("agent")
 
-MODEL = os.environ.get("AGENT_MODEL", "claude-opus-5-6")
-MODELS = {"claude-opus-5-6": "Opus 5.6, best advice", "claude-sonnet-5-6": "Sonnet 5.6, half the price", "claude-haiku-5-5": "Haiku 5.5, cheapest"}
+MODEL = os.environ.get("AGENT_MODEL") or "claude-sonnet-5-6"
+MODELS = {"claude-sonnet-5-6": "Sonnet 5.6, good and light", "claude-opus-5-6": "Opus 5.6, best advice, uses twice as much",
+          "claude-haiku-5-5": "Haiku 5.5, lightest"}
 MODELS.setdefault(MODEL, MODEL)
 MAX_STEPS = 25
-BETAS = ["server-side-fallback-2026-07-01", "thinking-binding-controls-2026-08-01"]
+MCP = "mcp__app__"      # how Claude Code prefixes the names of our tools
 
 SYSTEM = """You help one person improve one of their Commander (EDH) decks inside their self-hosted playtesting app. \
 This chat belongs to that deck.
@@ -89,9 +97,6 @@ TOOLS = {
 DOING = {"view_deck": "Reading the deck", "playtest_results": "Checking playtests", "search_collection": "Searching your collection",
          "edhrec_recommendations": "Checking EDHREC", "look_up_cards": "Looking up cards", "search_all_cards": "Searching cards",
          "suggest_changes": "Writing suggestions", "list_suggestions": "Reading suggestions", "withdraw_suggestions": "Updating suggestions"}
-TOOL_SPECS = [{"name": n, "description": d, "input_schema": m.model_json_schema(), "eager_input_streaming": True}
-              for n, (m, d) in TOOLS.items()]
-
 
 def owns(n):
     return "ownership unknown until the collection syncs" if n is None else f"owns {n}" if n else "not owned"
@@ -287,12 +292,16 @@ class ToolBox:
             return f"The tool failed: {e}", True
 
 
+def credentials():
+    """The owner's Claude plan if its token is set, else their API key, else None. Never both: Claude Code would prefer the key."""
+    token, key = ((os.environ.get(n) or "").strip() for n in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"))
+    return {"CLAUDE_CODE_OAUTH_TOKEN": token, "ANTHROPIC_API_KEY": "" if token else key} if token or key else None
+
+
 class Agent:
-    def __init__(self, db, client=None):
-        self.db, self.client = db, client
+    def __init__(self, db, home):
+        self.db, self.home, self.env = db, Path(home), credentials()
         self.live, self.lock = {}, threading.Lock()     # deck id -> state of the turn being written
-        if client is None and (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
-            self.client = anthropic.Anthropic()
 
     def chat_no(self, deck_id):
         return self.db.get_setting(f"chat:{deck_id}", 1)
@@ -303,33 +312,41 @@ class Agent:
         return chosen if chosen in MODELS else MODEL
 
     def rows(self, deck_id):
-        return self.db.all("SELECT role, content FROM messages WHERE deck_id=? AND chat=? ORDER BY id", deck_id, self.chat_no(deck_id))
+        """The chat as shown. Claude Code keeps its own full transcript under `home`."""
+        return [(m["role"], json.loads(m["content"])) for m in self.db.all(
+            "SELECT role, content FROM messages WHERE deck_id=? AND chat=? ORDER BY id", deck_id, self.chat_no(deck_id))]
 
     def save(self, deck_id, role, content):
         self.db.run("INSERT INTO messages(deck_id,chat,role,content,created) VALUES(?,?,?,?,?)",
                     deck_id, self.chat_no(deck_id), role, json.dumps(content), time.time())
 
+    def usage(self):
+        """How full the limits of the owner's plan are, as last reported by Claude. Empty with an API key."""
+        if not self.env or not self.env["CLAUDE_CODE_OAUTH_TOKEN"]:
+            return {}
+        return {k: w for k, w in self.db.get_setting("plan_usage", {}).items() if (w.get("resetsAt") or 0) > time.time()}
+
     def view(self, deck_id):
         out = []
-        for m in self.rows(deck_id):
-            blocks = json.loads(m["content"])
+        for role, blocks in self.rows(deck_id):
             text = "\n\n".join(b["text"] for b in blocks if b["type"] == "text" and b["text"].strip())
             did = [DOING.get(b["name"], b["name"]) for b in blocks if b["type"] == "tool_use"]
             if text or did:
-                out.append({"role": m["role"], "text": text, "did": did})
+                out.append({"role": role, "text": text, "did": did})
         live = self.live.get(deck_id) or {}
-        return {"enabled": self.client is not None, "model": self.model, "models": MODELS, "messages": out, "busy": bool(live.get("busy")),
-                "partial": live.get("text", ""), "doing": live.get("doing"), "error": live.get("error")}
+        return {"enabled": self.env is not None, "model": self.model, "models": MODELS, "usage": self.usage(), "messages": out,
+                "busy": bool(live.get("busy")), "partial": live.get("text", ""), "doing": live.get("doing"), "error": live.get("error")}
 
     def send(self, deck_id, text):
-        if self.client is None:
-            raise dk.DeckError("Add an ANTHROPIC_API_KEY to the stack to use the chat")
+        if self.env is None:
+            raise dk.DeckError("Add a CLAUDE_CODE_OAUTH_TOKEN or an ANTHROPIC_API_KEY to the stack to use the chat")
         with self.lock:
             if (self.live.get(deck_id) or {}).get("busy"):
                 raise dk.DeckError("Wait for the current answer, or stop it")
             self.live[deck_id] = state = {"busy": True, "text": "", "doing": "Thinking", "error": None, "stop": False}
+        earlier = self.rows(deck_id)
         self.save(deck_id, "user", [{"type": "text", "text": text}])
-        threading.Thread(target=self._turn, args=(deck_id, state), daemon=True).start()
+        threading.Thread(target=self._turn, args=(deck_id, text, earlier, state), daemon=True).start()
 
     def stop(self, deck_id):
         if deck_id in self.live:
@@ -342,73 +359,108 @@ class Agent:
             self.live.pop(deck_id, None)
             self.db.set_setting(f"chat:{deck_id}", self.chat_no(deck_id) + 1)
 
-    def _turn(self, deck_id, state):
+    def _turn(self, deck_id, text, earlier, state):
+        key = f"session:{deck_id}:{self.chat_no(deck_id)}"
         try:
-            self._loop(deck_id, state)
+            session = self.db.get_setting(key)
+            if session and not any(self.home.glob(f"projects/*/{session}.jsonl")):
+                session = None
+            if not session and earlier:      # its transcript is gone: retell what was said
+                said = "\n\n".join(f"{role}: {b['text']}" for role, blocks in earlier for b in blocks if b["type"] == "text")
+                text = f"<earlier_chat>\n{said}\n</earlier_chat>\n\n{text}"
+            asyncio.run(self._ask(deck_id, text, session, key, state))
         except dk.DeckError as e:
             state["error"] = str(e)
-        except anthropic.AuthenticationError:
-            state["error"] = "Anthropic did not accept the API key"
-        except anthropic.RateLimitError:
-            state["error"] = "Anthropic's rate limit was reached. Try again in a minute"
-        except anthropic.APIStatusError as e:
-            state["error"] = f"Anthropic answered with an error: {e.message}"
-        except anthropic.APIConnectionError:
-            state["error"] = "Could not reach Anthropic"
+        except ClaudeSDKError as e:
+            log.exception("Claude Code failed")
+            if not state["stop"]:
+                state["error"] = f"Claude Code stopped with an error: {e}"
         except Exception as e:
             log.exception("chat turn failed")
             state["error"] = f"Something went wrong: {e}"
         finally:
             state.update(busy=False, text="", doing=None)
 
-    def _loop(self, deck_id, state):
-        tools, bad_json, model = ToolBox(self.db, deck_id), 0, self.model
-        # on a refusal Anthropic retries with another model; Haiku has no such fallback
-        extra = {} if "haiku" in model else {"fallbacks": "default"}
-        for _ in range(MAX_STEPS):
-            state.update(text="", doing="Thinking")
-            messages = [{"role": m["role"], "content": json.loads(m["content"])} for m in self.rows(deck_id)]
+    def _options(self, deck_id, session):
+        box = ToolBox(self.db, deck_id)
+
+        def handler(name):
+            async def run(args):
+                text, failed = await asyncio.to_thread(box.call, name, args)
+                return {"content": [{"type": "text", "text": text}], "is_error": failed}
+            return run
+        tools = [SdkMcpTool(name=n, description=d, input_schema={"properties": {}, **m.model_json_schema()}, handler=handler(n))
+                 for n, (m, d) in TOOLS.items()]
+        work = self.home / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        return ClaudeAgentOptions(
+            # only the tools of this app: no shell, no files, no settings from the machine
+            tools=[], mcp_servers={"app": create_sdk_mcp_server("app", tools=tools)}, allowed_tools=[MCP + "*"],
+            strict_mcp_config=True, setting_sources=[], permission_mode="dontAsk", verbatim_prompts=True,
+            settings=json.dumps({"cleanupPeriodDays": 3650}),
+            system_prompt=SYSTEM, model=self.model, effort="medium", max_turns=MAX_STEPS, include_partial_messages=True,
+            resume=session, cwd=work, stderr=lambda line: log.warning("claude: %s", line),
+            env={**self.env, "CLAUDE_CONFIG_DIR": str(self.home), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_TOOL_SEARCH": "false", "MAX_MCP_OUTPUT_TOKENS": "60000",
+                 "CLAUDE_CODE_MAX_RETRIES": "3"})
+
+    async def _ask(self, deck_id, text, session, key, state):
+        async with ClaudeSDKClient(self._options(deck_id, session)) as client:
+            async def watch_stop():
+                while not state["stop"]:
+                    await asyncio.sleep(.2)
+                await client.interrupt()
+            await client.query(text)
+            watcher, problem = asyncio.create_task(watch_stop()), None
             try:
-                with self.client.beta.messages.stream(
-                        model=model, max_tokens=32000, system=SYSTEM, tools=TOOL_SPECS, messages=messages, betas=BETAS,
-                        **extra, output_config={"effort": "medium"}, cache_control={"type": "ephemeral"},
-                        # an update of this app may change the prompt or the tools under a stored chat
-                        thinking={"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}) as stream:
-                    for event in stream:
+                async for m in client.receive_response():
+                    if isinstance(m, StreamEvent):
+                        e = m.event
+                        if e["type"] == "message_start":
+                            state.update(text="", doing="Thinking")
+                        elif e["type"] == "content_block_delta" and e["delta"]["type"] == "text_delta":
+                            state["text"] += e["delta"]["text"]
+                        elif e["type"] == "content_block_start" and e["content_block"]["type"] == "tool_use":
+                            state["doing"] = DOING.get(e["content_block"]["name"].removeprefix(MCP))
+                    elif isinstance(m, RateLimitEvent):
+                        if windows := m.rate_limit_info.raw.get("unifiedWindows"):
+                            self.db.set_setting("plan_usage", {**self.db.get_setting("plan_usage", {}), **windows})
+                        if m.rate_limit_info.status == "rejected":
+                            problem = limit_reached(m.rate_limit_info.resets_at)
+                    elif isinstance(m, AssistantMessage):
+                        if m.error:
+                            problem = problem or PROBLEMS.get(m.error)
+                            continue
+                        blocks = [{"type": "text", "text": b.text} if isinstance(b, TextBlock) else
+                                  {"type": "tool_use", "name": b.name.removeprefix(MCP)}
+                                  for b in m.content if isinstance(b, (TextBlock, ToolUseBlock))]
+                        if blocks:
+                            self.save(deck_id, "assistant", blocks)
+                            state["text"] = ""
+                    elif isinstance(m, ResultMessage):
+                        self.db.set_setting(key, m.session_id)
                         if state["stop"]:
                             return
-                        if event.type == "text":
-                            state["text"] += event.text
-                        elif event.type == "content_block_start" and event.content_block.type == "tool_use":
-                            state["doing"] = DOING.get(event.content_block.name)
-                    reply = stream.get_final_message()
-            except ValueError:       # tool input that is not JSON at all
-                bad_json += 1
-                if bad_json > 2:
-                    raise
-                continue
-            content = [b.model_dump(mode="json", exclude_unset=True) for b in reply.content]
-            for b in content:
-                b.pop("parsed_output", None)
-            calls = [b for b in reply.content if b.type == "tool_use"]
-            if reply.stop_reason == "tool_use":
-                results = []
-                for b in calls:
-                    state["doing"] = DOING.get(b.name)
-                    text, failed = tools.call(b.name, b.input)
-                    results.append({"type": "tool_result", "tool_use_id": b.id, "content": text, "is_error": failed})
-                with self.db.lock:     # a call and its result are stored together or not at all
-                    self.save(deck_id, "assistant", content)
-                    self.save(deck_id, "user", results)
-                if state["stop"]:
-                    return
-            elif reply.stop_reason == "end_turn" and content:
-                self.save(deck_id, "assistant", content)
-                return
-            elif reply.stop_reason == "refusal":
-                raise dk.DeckError("Claude declined to answer that. Try to put it differently")
-            else:
-                raise dk.DeckError("The answer was cut off. Try again, or ask for less at once")
-        raise dk.DeckError("This took too many steps. Ask for a smaller part")
+                        if m.subtype == "error_max_turns":
+                            raise dk.DeckError("This took too many steps. Ask for a smaller part")
+                        if m.stop_reason == "refusal":
+                            raise dk.DeckError("Claude declined to answer that. Try to put it differently")
+                        if m.is_error:
+                            raise dk.DeckError(problem or m.result or "; ".join(m.errors or []) or "Claude could not answer")
+            except ClaudeSDKError:
+                if problem and not state["stop"]:
+                    raise dk.DeckError(problem) from None
+                raise
+            finally:
+                watcher.cancel()
 
 
+PROBLEMS = {"authentication_failed": "Claude did not accept the sign-in. Create a new token with `claude setup-token`, or check the API key",
+            "billing_error": "The Claude account has a billing problem or no credit left",
+            "rate_limit": "Claude's usage limit was reached. Try again later",
+            "server_error": "Claude is having trouble right now. Try again in a few minutes"}
+
+
+def limit_reached(resets_at):
+    when = f" It resets on {datetime.fromtimestamp(resets_at):%d %b at %H:%M}" if resets_at else ""
+    return "Your Claude plan's limit is used up." + when

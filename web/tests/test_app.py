@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -15,6 +16,7 @@ os.environ.update(DB_PATH=tempfile.mkdtemp() + "/t.db", ENGINE_URL=f"http://127.
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import decks as dk, main  # noqa: E402
+from app.agent import TOOLS  # noqa: E402
 from app.stats import by_players, stand_ins, summarize, wilson  # noqa: E402
 
 LIST = "Commander\n1 Hylda of the Icy Crown\n\nDeck\n1x Sol Ring (C21) 263\n98 Island\n"
@@ -175,12 +177,11 @@ def info(name, **kw):
 
 @pytest.fixture
 def claude(web, monkeypatch):
-    import anthropic
-
     from tests import fake_claude
     api = fake_claude.serve(0)
     threading.Thread(target=api.serve_forever, daemon=True).start()
-    monkeypatch.setattr(main.agent, "client", anthropic.Anthropic(api_key="k", base_url=f"http://127.0.0.1:{api.server_port}", max_retries=0))
+    monkeypatch.setattr(main.agent, "env", {"CLAUDE_CODE_OAUTH_TOKEN": "plan", "ANTHROPIC_API_KEY": "", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{api.server_port}",
+                                             "NO_PROXY": "127.0.0.1"})
     monkeypatch.setattr(dk, "lookup_cards", lambda names: [])
     main.db.save_cards([info("Hylda of the Icy Crown", colors="WU", type="Creature", type_line="Legendary Creature"), info("Sol Ring"),
                         info("Island", type="Land", type_line="Basic Land - Island"), info("Mind Stone"), info("Goblin", colors="R"), info("Front // Back")])
@@ -191,7 +192,7 @@ def claude(web, monkeypatch):
 
 
 def finished_chat(web, deck):
-    for _ in range(100):
+    for _ in range(400):
         c = web.get(f"/api/decks/{deck}/chat").json()
         if not c["busy"]:
             return c
@@ -207,30 +208,67 @@ def test_chat_records_suggestions(web, claude):
     assert web.post(f"/api/decks/{deck}/chat", json={"text": "help"}).status_code == 202
     c = finished_chat(web, deck)
     assert c["error"] is None and [m["text"] for m in c["messages"]] == ["help", "", "Done, see [[Mind Stone]]."]
-    result = claude.REQUESTS[1]["messages"][-1]["content"][0]["content"]
+    result = json.dumps(claude.REQUESTS[1]["messages"][-1])
     assert result.count("Recorded") == 1 and "color identity" in result and "no card named" in result and "not in the deck" in result
     s = web.get(f"/api/decks/{deck}").json()["suggestions"]
     assert [(x["add_card"], x["cut_card"], x["owned"], x["applied"]) for x in s] == [("Mind Stone", "Sol Ring", 2, False)]
     web.post(f"/api/suggestions/{s[0]['id']}", json={"status": "accepted"})
     assert web.get(f"/api/decks/{deck}").json()["suggestions"][0]["status"] == "accepted"
-    # the history is replayed exactly, thinking signature included
+    assert c["usage"]["five_hour"]["utilization"] == .12
+    # Claude gets this app's tools only, on the plan, and remembers the chat
+    assert claude.REQUESTS[0]["auth"] == "Bearer plan" and not claude.REQUESTS[0]["key"]
+    assert {t["name"] for t in claude.REQUESTS[0]["tools"]} == {"mcp__app__" + n for n in TOOLS}
     web.post(f"/api/decks/{deck}/chat", json={"text": "more"})
     finished_chat(web, deck)
-    first, last = claude.REQUESTS[1]["messages"], claude.REQUESTS[2]["messages"]
-    assert last[:len(first)] == first and first[1]["content"][0] == {"type": "thinking", "thinking": "", "signature": "sig"}
+    assert "help" in json.dumps(claude.REQUESTS[2]["messages"][0]) and len(claude.REQUESTS[2]["messages"]) > len(claude.REQUESTS[1]["messages"])
     web.post(f"/api/decks/{deck}/chat/new")
     assert web.get(f"/api/decks/{deck}/chat").json()["messages"] == []
+
+
+def test_chat_problems(web, claude):
+    deck = add(web, "Problem deck")
+
+    def answer(script):
+        claude.SCRIPT[:] = [script]
+        assert web.post(f"/api/decks/{deck}/chat", json={"text": "x"}).status_code == 202
+        return finished_chat(web, deck)
+    assert "limit is used up. It resets on" in answer(("rate_limit_error", 429))["error"]
+    assert "sign-in" in answer(("authentication_error", 401))["error"]
+    # a lost transcript is retold from what the app shows
+    shutil.rmtree(main.agent.home)
+    assert answer(claude.text("fine"))["error"] is None
+    assert "earlier_chat" in json.dumps(claude.REQUESTS[-1]["messages"])
+
+
+def test_chat_stop(web, claude):
+    deck = add(web, "Stop deck")
+    claude.SCRIPT[:] = [([], "slow"), claude.text("back")]
+    web.post(f"/api/decks/{deck}/chat", json={"text": "x"})
+    while not claude.REQUESTS:
+        time.sleep(.05)
+    web.post(f"/api/decks/{deck}/chat/stop")
+    assert finished_chat(web, deck)["error"] is None
+    web.post(f"/api/decks/{deck}/chat", json={"text": "y"})
+    assert finished_chat(web, deck)["messages"][-1]["text"] == "back"
 
 
 def test_chat_model_choice(web, claude):
     deck = add(web, "Model deck")
     assert web.put("/api/chat/model", json={"model": "nope"}).status_code == 400
-    for model, falls_back in (("claude-haiku-5-5", False), ("claude-opus-5-6", True)):
-        web.put("/api/chat/model", json={"model": model})
-        claude.SCRIPT[:] = [claude.text("hi")]
-        web.post(f"/api/decks/{deck}/chat", json={"text": "x"})
-        assert finished_chat(web, deck)["error"] is None
-        assert claude.REQUESTS[-1]["model"] == model and ("fallbacks" in claude.REQUESTS[-1]) == falls_back
+    assert web.get(f"/api/decks/{deck}/chat").json()["model"] == "claude-sonnet-5-6"
+    web.put("/api/chat/model", json={"model": "claude-haiku-5-5"})
+    claude.SCRIPT[:] = [claude.text("hi")]
+    web.post(f"/api/decks/{deck}/chat", json={"text": "x"})
+    assert finished_chat(web, deck)["error"] is None and claude.REQUESTS[-1]["model"] == "claude-haiku-5-5"
+
+
+def test_credentials(monkeypatch):
+    from app.agent import credentials
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+    assert credentials()["ANTHROPIC_API_KEY"] == "k"
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "t")
+    assert credentials() == {"CLAUDE_CODE_OAUTH_TOKEN": "t", "ANTHROPIC_API_KEY": ""}
 
 
 def test_agent_tools(web, claude):
@@ -247,7 +285,7 @@ def test_agent_tools(web, claude):
 
 def test_chat_without_key(web):
     deck = add(web, "No key")
-    if main.agent.client is None:
+    if main.agent.env is None:
         assert web.post(f"/api/decks/{deck}/chat", json={"text": "hi"}).status_code == 400
 
 

@@ -22,14 +22,24 @@ To update, open the stack and choose **Pull and redeploy** with **Re-pull image*
 | `PORT` | `8080` | Port on the PC |
 | `ARCHIDEKT_USER` | `guillemgraciasola` | Whose public decks to load on first start |
 | `APP_PASSWORD` | empty | If set, the browser asks for it (any username) |
-| `ANTHROPIC_API_KEY` | empty | Turns on the deck chat. [Create a key](https://platform.claude.com/settings/keys); use is billed to it |
-| `AGENT_MODEL` | `claude-opus-5-6` | Claude model the chat starts with. The chat has its own picker |
+| `CLAUDE_CODE_OAUTH_TOKEN` | empty | Turns on the deck chat with your own Claude plan, see below |
+| `ANTHROPIC_API_KEY` | empty | Turns on the deck chat with an [API key](https://platform.claude.com/settings/keys) instead; use is billed to it |
+| `AGENT_MODEL` | `claude-sonnet-5-6` | Claude model the chat starts with. The chat has its own picker |
 | `WORKERS` | `2` | Games at the same time, about 3 GB of RAM each |
 | `AIS` | `heuristic,mc` | Forge's computer players on offer, the first is the default. `mc` looks ahead and is slower |
 | `EXTERNAL_AIS` | empty | Your own players, see [engine/README.md](engine/README.md#external-ais) |
 | `TZ` | `Europe/Madrid` | Time zone of the daily sync, at 04:00 |
 
 Do not expose the port to the internet. Use it at home or over Tailscale.
+
+## Deck chat with your Claude plan
+
+The chat runs on Claude Code inside the `web` container, limited to this app's own tools: it has no shell and no file access. It counts towards the same limits as your other Claude use, and the chat shows how full they are.
+
+1. On a computer with [Claude Code](https://code.claude.com/docs/en/setup), run `claude setup-token` and approve it in the browser.
+2. Copy the token it prints into the stack variable `CLAUDE_CODE_OAUTH_TOKEN` and redeploy. It lasts one year.
+
+The token gives access to your plan: keep it in Portainer only. Your plan is for your own use, so do not share the app with other people while it runs on it. For that, use an API key.
 
 ## Notes
 

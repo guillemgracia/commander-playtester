@@ -128,3 +128,4 @@ dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background
  .tabs button{padding:8px 9px;font-size:15px}.tabs .talk{position:sticky;right:0;padding:8px 14px}
  .tools label{width:auto;flex:1 1 95px}.curve{margin:0 auto}.sugs article,.detail{grid-template-columns:1fr;gap:12px}.detail img{max-width:240px}
 }
+#usage{margin:0;padding:8px 18px;border-bottom:1px solid var(--line)}#usage:empty{display:none}
