@@ -1,0 +1,28 @@
+# Forge simulation engine
+
+Plays 4-player Commander games headless with [Forge](https://github.com/Card-Forge/forge) 2.0.16 and serves them over HTTP on port 8081. Keep it on the stack's internal network: it has no authentication.
+
+| File | What it does |
+|---|---|
+| `src/PodRunner.java` | Plays pods in one warm JVM, with an AI per seat, and writes one event log per game |
+| `src/parse_log.py` | Turns an event log into a JSON result |
+| `src/engine.py` | HTTP service, game queue and worker pool; unfinished games restart after a reboot |
+| `src/make_pods.py`, `src/run_shard.sh` | Batch runs outside the container, used for the bake-off |
+| `src/smoke_test.py` | End-to-end check: `python3 src/smoke_test.py http://host:8081 <folder with .dck files>` |
+| `profiles/` | Forge's AI profiles, plus `Heuristic` (Default with the Monte Carlo layer off) |
+
+Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker, default `2500m`), `AIS` (offered AIs, the first is the default), `DATA_DIR` (`/data`, mount a volume).
+
+## API
+
+- `GET /health`: `ok`, `forge_version`, `ais`, `workers`, `busy`. Returns 503 until Forge has loaded.
+- `POST /check` `{"dck"}`: `{"unsupported": [...]}`, the cards Forge lacks.
+- `POST /games` `{"id", "seed", "timeout_s", "seats": [{"name", "dck", "ai"} x4]}`: 202. Repeating an id starts nothing new.
+- `GET /games/{id}`: `status` (`queued`, `running`, `done`, `failed`), `error`, `result`.
+- `GET /games/{id}/log`: readable game log. `DELETE /games/{id}`: cancels and forgets the game.
+
+A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` true. Leave those out of win rates. `turns` counts every player's turn; `commander_cast_turn` and `lands_by_turn_5` use the seat's own turns; `eliminated_turn` uses the game's turn count. `mulligans` includes the free first one.
+
+Look-ahead AIs think against the clock, so their games do not replay exactly from a seed.
+
+Forge is GPL-3.0, and `PodRunner` links to it, so the same licence applies if the engine is ever distributed.

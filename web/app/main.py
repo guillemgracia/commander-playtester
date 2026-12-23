@@ -26,7 +26,7 @@ db = DB(os.environ.get("DB_PATH", "/data/playtester.db"))
 if os.environ.get("ARCHIDEKT_USER") and not db.get_setting("username"):
     db.set_setting("username", os.environ["ARCHIDEKT_USER"].strip())
 engine = Engine(os.environ.get("ENGINE_URL", "http://engine:8081"))
-runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S", "1800")))
+runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S", "900")))
 sync = Sync(db, int(os.environ.get("SYNC_HOUR", "4")))
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"

@@ -143,11 +143,12 @@ def test_password(web, monkeypatch):
 def test_stats():
     lo, hi = wilson(25, 100)
     assert .17 < lo < .18 and .34 < hi < .35
-    g = [{"status": "done", "hero": 1, "result": json.dumps({"winner": 1, "turns": 8, "timed_out": False})},
+    g = [{"status": "done", "hero": 1, "result": json.dumps({"winner": 1, "turns": 30, "timed_out": False, "seats": [{}, {"own_turns": 8, "mana_screw": True}, {}, {}]})},
          {"status": "done", "hero": 0, "result": json.dumps({"winner": None, "turns": 30, "timed_out": True})},
          {"status": "failed", "hero": 0, "result": None}]
     s = summarize(g)
     assert (s["games"], s["wins"], s["timed_out"], s["failed"]) == (1, 1, 1, 1)
+    assert (s["win_turn"], s["screw"], s["flood"]) == (8, 1.0, None)
 
 
 def test_edhrec_shape():

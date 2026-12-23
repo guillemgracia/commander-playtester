@@ -5,6 +5,7 @@ const BRACKET = {1: 'Exhibition', 2: 'Core', 3: 'Upgraded', 4: 'Optimized', 5: '
 const BASIC = /^(Snow-Covered )?(Plains|Island|Swamp|Mountain|Forest|Wastes)$/;
 const USE = {all: 'All', used: 'Used', theory: 'Theorycrafted'};
 let use = USE[localStorage.use] ? localStorage.use : 'all';
+const AI = {heuristic: 'Standard AI', mc: 'Look-ahead AI'};
 let decks = [], status = {}, current = null, openRun = null, drawn = '';
 
 // Builds elements; strings always become text, never markup.
@@ -98,14 +99,14 @@ function resultBlock(s) {
           h('div', {class: 'range', style: `left:${lo * 100}%;width:${(hi - lo) * 100}%`}), h('div', {class: 'dot', style: `left:${s.win_rate * 100}%`}),
           h('div', {class: 'fair', style: 'left:25%'}), h('span', {}, '25% is an even share')))),
     h('dl', {class: 'facts'}, fact('Average winning turn', num(s.win_turn)), fact('Commander first cast, turn', num(s.commander_turn)),
-      fact('Mulligans per game', num(s.mulligans, 2)), fact('Lands by turn 5', num(s.lands_t5)), fact('Draws', s.draws)),
+      fact('Mulligans per game', num(s.mulligans, 2)), fact('Lands by turn 5', num(s.lands_t5)), fact('Short on lands', pct(s.screw)), fact('Flooded with lands', pct(s.flood)), fact('Draws', s.draws)),
     s.failed || s.timed_out ? h('p', {class: 'dim small'}, `Left out: ${many(s.timed_out, 'game')} over the time limit, ${s.failed} failed.`) : null);
 }
 
 function runForm(d) {
   if (d.problems.length) return h('p', {class: 'bad'}, d.problems.join('. ') + '. Fix it in Archidekt and sync again.');
   const ais = status.engine?.ais || [];
-  const pick = id => h('select', {id}, ...(ais.length ? ais : ['']).map(a => h('option', {value: a}, a || 'Engine offline')));
+  const pick = id => h('select', {id}, ...(ais.length ? ais : ['']).map(a => h('option', {value: a}, AI[a] || a || 'Engine offline')));
   const others = decks.filter(x => x.id !== d.id && !x.problems.length);
   const opp = [1, 2, 3].map(i => h('label', {class: 'opp', hidden: true}, 'Opponent ' + i, h('select', {id: 'opp' + i},
     ...others.map((x, j) => h('option', {value: x.id, selected: j === i - 1}, x.name)))));
@@ -222,7 +223,7 @@ async function showRun(id) {
   const row = g => {
     const res = g.result, live = {waiting: 'Waiting', sent: 'Playing', stopped: 'Stopped', failed: 'Failed'}[g.status];
     const won = res && (res.timed_out ? 'Over the time limit' : res.winner === null || res.winner === undefined ? 'Draw' : g.seats[res.winner].name + (res.winner === g.hero ? ' (you)' : ''));
-    return h('tr', {}, h('td', {}, g.idx + 1), h('td', {}, won || live, g.error && h('div', {class: 'bad small'}, g.error)), h('td', {}, res?.turns ?? ''),
+    return h('tr', {}, h('td', {}, g.idx + 1), h('td', {}, won || live, g.error && h('div', {class: 'bad small'}, g.error)), h('td', {}, res ? Math.max(...res.seats.map(s => s.own_turns || 0)) || '' : ''),
       h('td', {class: 'small'}, g.seats.filter((_, i) => i !== g.hero).map(s => s.name).join(', ')),
       h('td', {}, g.has_log ? h('button', {class: 'link', onclick: () => showLog(g.id, id)}, 'Log') : ''));
   };

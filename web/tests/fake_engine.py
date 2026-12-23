@@ -45,7 +45,8 @@ class Handler(BaseHTTPRequestHandler):
             "winner": rng.choice([0, 1, 2, 3, 3, None]), "turns": rng.randint(6, 16), "duration_s": 41.0,
             "timed_out": rng.random() < .05,
             "seats": [{"commander_cast_turn": rng.randint(3, 7), "mulligans": rng.randint(0, 1),
-                       "lands_by_turn_5": rng.randint(3, 5), "eliminated_turn": None} for _ in range(4)]}}
+                       "lands_by_turn_5": rng.randint(3, 5), "eliminated_turn": None, "own_turns": rng.randint(5, 12),
+                       "mana_screw": rng.random() < .2, "mana_flood": rng.random() < .2} for _ in range(4)]}}
         self.send(202, {})
 
     def do_DELETE(self):

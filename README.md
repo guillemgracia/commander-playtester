@@ -22,7 +22,8 @@ To update, open the stack and choose **Pull and redeploy** with **Re-pull image*
 | `PORT` | `8080` | Port on the PC |
 | `ARCHIDEKT_USER` | `guillemgraciasola` | Whose public decks to load on first start |
 | `APP_PASSWORD` | empty | If set, the browser asks for it (any username) |
-| `WORKERS` | `2` | Games at the same time, about 2.5 GB of RAM each |
+| `WORKERS` | `2` | Games at the same time, about 3 GB of RAM each |
+| `AIS` | `heuristic` | Computer players on offer. `heuristic,mc` adds an experimental look-ahead AI |
 | `TZ` | `Europe/Madrid` | Time zone of the daily sync, at 04:00 |
 
 Do not expose the port to the internet. Use it at home or over Tailscale.

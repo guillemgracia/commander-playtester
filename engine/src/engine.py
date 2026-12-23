@@ -1,0 +1,282 @@
+"""HTTP front for the Forge simulation: one game per request, played by a pool of warm PodRunner processes."""
+import gzip, json, os, queue, re, shutil, subprocess, threading, time, unicodedata, uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
+
+import parse_log
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FORGE = os.environ.get("FORGE_HOME", "/opt/forge")
+LAB = os.environ.get("ENGINE_HOME", os.path.dirname(HERE))
+DATA = os.path.abspath(os.environ.get("DATA_DIR", "/data"))
+WORKERS = int(os.environ.get("WORKERS", "2"))
+HEAP = os.environ.get("HEAP", "2500m")
+PORT = int(os.environ.get("PORT", "8081"))
+VERSION = os.environ.get("FORGE_VERSION", "2.0.16")
+JAR = f"forge-gui-desktop-{VERSION}-jar-with-dependencies.jar"
+AIS = os.environ.get("AIS", "heuristic,mc").split(",")
+CARDS = os.path.join(DATA, "cards.txt")
+MAX_BODY = 4 << 20
+
+games, lock, jobs = {}, threading.Lock(), queue.Queue()
+ready = threading.Event()
+
+
+def folder(g):
+    return os.path.join(DATA, "games", g["key"])
+
+
+def log_path(g):
+    return os.path.join(DATA, "logs", g["key"] + ".log.gz")
+
+
+def save(g):
+    path = os.path.join(folder(g), "state.json")
+    with open(path + ".tmp", "w") as f:
+        json.dump(g, f)
+    os.replace(path + ".tmp", path)
+
+
+def update(g, **kw):
+    """Apply a change unless the game was cancelled meanwhile (its id may already belong to a newer game)."""
+    with lock:
+        if games.get(g["id"]) is g:
+            g.update(kw)
+            save(g)
+
+
+class Worker(threading.Thread):
+    def __init__(self, n):
+        super().__init__(daemon=True)
+        self.n, self.proc, self.current = n, None, None
+
+    def start_runner(self):
+        cmd = ["java", f"-Xmx{HEAP}", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-Djava.awt.headless=true",
+               "-cp", f"{LAB}/build:{JAR}", "PodRunner", "-", os.path.join(DATA, "logs"), f"{LAB}/profiles", "900"]
+        if self.n == 0:
+            cmd.append(CARDS)
+        self.proc = subprocess.Popen(cmd, cwd=FORGE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+        if not self.wait_for("READY"):
+            raise RuntimeError("Forge did not start")
+        ready.set()
+
+    def wait_for(self, prefix):
+        for line in self.proc.stdout:
+            if line.startswith(prefix):
+                return True
+        self.proc.wait()   # stdout closed: make sure the next game gets a fresh process
+        return False
+
+    def run(self):
+        while True:
+            try:
+                if self.proc is None or self.proc.poll() is not None:
+                    self.start_runner()
+                self.play(jobs.get())
+            except Exception as e:  # keep the pool alive whatever one game does
+                print(f"worker {self.n}: {e!r}", flush=True)
+                time.sleep(2)
+
+    def play(self, g):
+        with lock:
+            if games.get(g["id"]) is not g:
+                return
+            self.current = g
+            g["status"] = "running"
+            save(g)
+        spec, log = g["spec"], log_path(g)
+        try:
+            if os.path.exists(log):
+                os.remove(log)
+            decks = [os.path.join(folder(g), f"{i}.dck") for i in range(4)]
+            row = [g["key"], str(spec["seed"]), *decks, *spec["ais"], str(spec["timeout_s"])]
+            self.proc.stdin.write("\t".join(row) + "\n")
+            self.proc.stdin.flush()
+            self.wait_for(f"POD {g['key']} ")
+            if not os.path.exists(log):
+                update(g, status="failed", error="The Forge process stopped before the game finished.")
+                return
+            r = parse_log.parse(log)
+            if r["status"] == "error":
+                update(g, status="failed", error=(r["error"] or "Forge error").split("\n")[0])
+            else:
+                r["id"] = g["id"]
+                for s, name in zip(r["seats"], spec["names"]):
+                    s["name"] = name
+                update(g, status="done", result=r)
+        except Exception as e:
+            update(g, status="failed", error=repr(e))
+        finally:
+            with lock:
+                self.current = None
+
+
+workers = [Worker(i) for i in range(WORKERS)]
+
+
+def fold(name):
+    name = unicodedata.normalize("NFKD", name)
+    return "".join(c for c in name if not unicodedata.combining(c)).replace("’", "'").lower().strip()
+
+
+card_names = None
+
+
+def unsupported(dck):
+    global card_names
+    if card_names is None:
+        with open(CARDS, encoding="utf-8") as f:
+            card_names = {fold(x) for x in f}
+    missing, section = [], None
+    for line in dck.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.lower()
+            continue
+        m = re.match(r"\d+\s+([^|]+)", line)
+        if m and section in ("[main]", "[commander]"):
+            name = m.group(1).strip()
+            if fold(name) not in card_names and fold(name.split(" // ")[0]) not in card_names and name not in missing:
+                missing.append(name)
+    return missing
+
+
+def spec_of(body):
+    seats = body["seats"]
+    if not isinstance(seats, list) or len(seats) != 4:
+        raise ValueError("seats must hold exactly 4 entries")
+    ais = [s.get("ai") or AIS[0] for s in seats]
+    for a in ais:
+        if a not in AIS:
+            raise ValueError(f"unknown ai {a!r}; choose from {AIS}")
+    for s in seats:
+        if "[commander]" not in s["dck"].lower():
+            raise ValueError("every deck needs a [Commander] section")
+    timeout = int(body.get("timeout_s", 900))
+    if not 10 <= timeout <= 7200:
+        raise ValueError("timeout_s must be between 10 and 7200")
+    return {"seed": int(body["seed"]), "timeout_s": timeout, "ais": ais,
+            "names": [str(s.get("name", "")) for s in seats]}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def reply(self, code, data, kind="application/json"):
+        raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *a):
+        pass
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_BODY:
+            self.close_connection = True
+            raise ValueError("request too large")
+        return json.loads(self.rfile.read(n))
+
+    def game_path(self):
+        m = re.fullmatch(r"/games/([^/]+)(/log)?", self.path.split("?")[0])
+        return (unquote(m.group(1)), bool(m.group(2))) if m else (None, False)
+
+    def do_GET(self):
+        if self.path == "/health":
+            with lock:
+                busy = sum(w.current is not None for w in workers)
+            return self.reply(200 if ready.is_set() else 503,
+                              {"ok": ready.is_set(), "forge_version": VERSION, "ais": AIS, "workers": WORKERS, "busy": busy})
+        gid, want_log = self.game_path()
+        with lock:
+            g = dict(games[gid]) if gid in games else None
+        if g is None:
+            return self.reply(404, {"error": "not found"})
+        if want_log:
+            path = log_path(g)
+            if not os.path.exists(path) or g["status"] not in ("done", "failed"):
+                return self.reply(404, {"error": "no log yet"})
+            return self.reply(200, readable(path, g["spec"]["names"]).encode(), "text/plain")
+        self.reply(200, {"id": gid, "status": g["status"], "error": g.get("error"), "result": g.get("result")})
+
+    def do_POST(self):
+        try:
+            b = self.body()
+            if self.path == "/check":
+                if not os.path.exists(CARDS):
+                    return self.reply(503, {"error": "engine is still starting"})
+                return self.reply(200, {"unsupported": unsupported(b["dck"])})
+            if self.path != "/games":
+                return self.reply(404, {"error": "not found"})
+            gid, spec = str(b["id"]), spec_of(b)
+            if not gid:
+                raise ValueError("id must not be empty")
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            return self.reply(400, {"error": f"{type(e).__name__}: {e}"})
+        with lock:
+            if gid in games:   # same id again: nothing new to start
+                return self.reply(202, {"id": gid, "status": games[gid]["status"]})
+            g = {"id": gid, "key": uuid.uuid4().hex, "status": "queued", "error": None, "result": None, "spec": spec}
+            os.makedirs(folder(g))
+            for i, s in enumerate(b["seats"]):
+                with open(os.path.join(folder(g), f"{i}.dck"), "w", encoding="utf-8") as f:
+                    f.write(s["dck"])
+            games[gid] = g
+            save(g)
+        jobs.put(g)
+        self.reply(202, {"id": gid, "status": "queued"})
+
+    def do_DELETE(self):
+        gid, _ = self.game_path()
+        with lock:
+            g = games.pop(gid, None)
+            if g is None:
+                return self.reply(404, {"error": "not found"})
+            for w in workers:
+                if w.current is g and w.proc:
+                    w.proc.kill()   # the worker starts a fresh one
+            shutil.rmtree(folder(g), ignore_errors=True)
+        if os.path.exists(log_path(g)):
+            os.remove(log_path(g))
+        self.reply(200, {"id": gid, "status": "cancelled"})
+
+
+def readable(path, names):
+    skip = {"META", "SEAT", "SNAP", "PHASE", "MANA"}
+    out = []
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        for line in f.read().split("\n"):
+            kind, _, msg = line.partition("\t")
+            if kind and kind not in skip:
+                out.append(f"{kind.replace('_', ' ').capitalize()}: {parse_log.unescape(msg)}")
+    label = {f"Seat{i + 1}": f"{n} (seat {i + 1})" if n else f"Seat {i + 1}" for i, n in enumerate(names)}
+    return re.sub(r"\bSeat[1-4]\b", lambda m: label[m.group(0)], "\n".join(out)) + "\n"
+
+
+def restore():
+    """Reload known games after a restart and queue again whatever had not finished."""
+    root = os.path.join(DATA, "games")
+    for d in sorted(os.listdir(root)):
+        try:
+            with open(os.path.join(root, d, "state.json")) as f:
+                g = json.load(f)
+        except (OSError, ValueError):
+            continue
+        games[g["id"]] = g
+        if g["status"] in ("queued", "running"):
+            g["status"] = "queued"
+            jobs.put(g)
+
+
+if __name__ == "__main__":
+    for d in ("games", "logs"):
+        os.makedirs(os.path.join(DATA, d), exist_ok=True)
+    restore()
+    for w in workers:
+        w.start()
+    print(f"engine on :{PORT}, {WORKERS} workers, Forge {VERSION}", flush=True)
+    ThreadingHTTPServer(("", PORT), Handler).serve_forever()

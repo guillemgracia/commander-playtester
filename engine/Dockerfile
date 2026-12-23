@@ -1,0 +1,36 @@
+# Forge simulation engine: headless 4-player Commander games behind a small HTTP service.
+FROM python:3.13-slim AS forge
+ARG FORGE_VERSION=2.0.16
+ADD --checksum=sha256:feb1338c2f4a8c62e9289b6270caa7fcc38f2441d5ec4d7cff237c2c1a3b15d0 \
+    https://github.com/Card-Forge/forge/releases/download/forge-${FORGE_VERSION}/forge-installer-${FORGE_VERSION}.tar.bz2 /tmp/forge.tar.bz2
+# Leave out the adventure game, music, sounds and skins: simulations never load them.
+RUN python3 - <<'PY'
+import tarfile
+skip = ("res/adventure/", "res/music/", "res/sound/", "res/skins/", "adventure-editor", "forge-gui-mobile", "gdx-", "forge-adventure")
+with tarfile.open("/tmp/forge.tar.bz2") as t:
+    keep = [m for m in t if not m.name.removeprefix("./").startswith(skip)]
+    t.extractall("/opt/forge", members=keep, filter="data")
+PY
+
+FROM eclipse-temurin:21-jdk-noble AS runner
+ARG FORGE_VERSION=2.0.16
+COPY --from=forge /opt/forge/forge-gui-desktop-${FORGE_VERSION}-jar-with-dependencies.jar /forge.jar
+COPY src/PodRunner.java /src/
+RUN javac -nowarn -cp /forge.jar -d /build /src/PodRunner.java
+
+FROM python:3.13-slim
+ARG FORGE_VERSION=2.0.16
+ENV FORGE_VERSION=${FORGE_VERSION} FORGE_HOME=/opt/forge ENGINE_HOME=/app DATA_DIR=/data \
+    WORKERS=2 HEAP=2500m PORT=8081 HOME=/home/engine PYTHONUNBUFFERED=1 PATH=/opt/java/openjdk/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+COPY --from=eclipse-temurin:21-jre-noble /opt/java/openjdk /opt/java/openjdk
+RUN useradd --create-home --home-dir /home/engine --uid 1000 engine && install -d -o engine /data
+COPY --from=forge --chown=engine /opt/forge /opt/forge
+COPY --from=runner /build /app/build
+COPY profiles /app/profiles
+COPY src/engine.py src/parse_log.py /app/src/
+USER engine
+VOLUME /data
+EXPOSE 8081
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s \
+  CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=4)"
+CMD ["python3", "/app/src/engine.py"]

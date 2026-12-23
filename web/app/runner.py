@@ -30,8 +30,11 @@ class Engine:
         return r.json()["unsupported"]
 
     def start(self, game_id, seed, seats, timeout_s):
-        self.http.post("/games", json={"id": game_id, "seed": seed, "timeout_s": timeout_s,
-                                       "seats": seats}).raise_for_status()
+        """Queues a game. Returns why the engine refused it, or None."""
+        r = self.http.post("/games", json={"id": game_id, "seed": seed, "timeout_s": timeout_s, "seats": seats})
+        if r.status_code == 400:
+            return f"The engine refused the game: {r.text[:300]}"
+        r.raise_for_status()
 
     def get(self, game_id):
         r = self.http.get(f"/games/{game_id}")
@@ -51,8 +54,13 @@ class Engine:
             pass
 
 
+def engine_id(game):
+    """Row ids are reused after a delete, so the seed is part of the id the engine sees."""
+    return f"{game['id']}-{game['seed']}"
+
+
 class Runner:
-    def __init__(self, db, engine, timeout_s=1800):
+    def __init__(self, db, engine, timeout_s=900):
         self.db, self.engine, self.timeout_s = db, engine, timeout_s
         self.wake = threading.Event()
         self.checked = {}      # snapshot -> (renames, unsupported)
@@ -193,11 +201,14 @@ class Runner:
             return
         for g in self.db.all("SELECT * FROM games WHERE status='waiting' ORDER BY run_id, idx LIMIT ?", free):
             seats = [{k: s[k] for k in ("name", "dck", "ai")} for s in json.loads(g["seats"])]
-            self.engine.start(str(g["id"]), g["seed"], seats, self.timeout_s)
-            self.db.run("UPDATE games SET status='sent' WHERE id=? AND status='waiting'", g["id"])
+            refused = self.engine.start(engine_id(g), g["seed"], seats, self.timeout_s)
+            self.db.run("UPDATE games SET status=?, error=? WHERE id=? AND status='waiting'",
+                        "failed" if refused else "sent", refused, g["id"])
+            if not self.db.one("SELECT 1 FROM games WHERE id=? AND status='sent'", g["id"]):
+                self.engine.cancel(engine_id(g))      # stopped in the meantime
 
     def collect(self, g):
-        state = self.engine.get(str(g["id"]))
+        state = self.engine.get(engine_id(g))
         if state is None:            # the engine restarted and lost it: play it again
             self.db.run("UPDATE games SET status='waiting' WHERE id=? AND status='sent'", g["id"])
         elif state["status"] in ("done", "failed"):
@@ -205,11 +216,12 @@ class Runner:
             self.db.run("UPDATE games SET status=?, result=?, error=?, log=? WHERE id=? AND status='sent'",
                         "done" if ok else "failed", json.dumps(state.get("result")) if ok else None,
                         None if ok else (state.get("error") or "The engine gave no result"),
-                        self.engine.log(str(g["id"])), g["id"])
+                        self.engine.log(engine_id(g)), g["id"])
+            self.engine.cancel(engine_id(g))     # stored here now, so the engine can forget it
 
     def stop(self, run_id):
-        sent = self.db.all("SELECT id FROM games WHERE run_id=? AND status='sent'", run_id)
+        sent = self.db.all("SELECT id, seed FROM games WHERE run_id=? AND status='sent'", run_id)
         self.db.run("UPDATE runs SET status='stopped' WHERE id=? AND status IN('preparing','running')", run_id)
         self.db.run("UPDATE games SET status='stopped' WHERE run_id=? AND status IN('waiting','sent')", run_id)
         for g in sent:
-            self.engine.cancel(str(g["id"]))
+            self.engine.cancel(engine_id(g))

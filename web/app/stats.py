@@ -31,6 +31,9 @@ def summarize(games):
             out.append(seats[hero].get(field) if hero < len(seats) else None)
         return out
 
+    def rate(field):
+        return mean([None if v is None else float(v) for v in seat(field)])
+
     return {
         "games": n,
         "wins": len(wins),
@@ -39,10 +42,11 @@ def summarize(games):
         "failed": sum(1 for g in games if g["status"] == "failed"),
         "win_rate": len(wins) / n if n else None,
         "interval": wilson(len(wins), n),
-        "win_turn": mean([r.get("turns") for r in wins]),
-        "game_turns": mean([r.get("turns") for _, r in played]),
+        "win_turn": mean([r["seats"][r["winner"]].get("own_turns") for r in wins if r.get("seats")]),
         "commander_turn": mean(seat("commander_cast_turn")),
         "mulligans": mean(seat("mulligans")),
+        "screw": rate("mana_screw"),
+        "flood": rate("mana_flood"),
         "lands_t5": mean(seat("lands_by_turn_5")),
         "duration_s": mean([r.get("duration_s") for _, r in played]),
     }
