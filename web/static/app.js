@@ -303,6 +303,7 @@ function drawChatFrame() {
   $('#chat').replaceChildren(h('header', {}, h('h2', {}, 'Deck chat'), h('div', {class: 'row'},
     h('button', {class: 'quiet', onclick: () => ask('Start a new chat? The agent forgets this one, the suggestions stay.', 'New chat', async () => { await api(`/decks/${current}/chat/new`, 'POST'); chatDrawn = ''; await pollChat(); })}, 'New'),
     h('button', {class: 'quiet', onclick: () => toggleChat(false)}, 'Close'))),
+    h('label', {class: 'model'}, 'Model', h('select', {id: 'model', onchange: e => api('/chat/model', 'PUT', {model: e.target.value}).catch(() => {})})),
     h('div', {id: 'log', role: 'log'}), h('form', {onsubmit: async e => {
       e.preventDefault();
       const say = text.value.trim();
@@ -325,6 +326,7 @@ async function pollChat() {
   chatBusy = c.busy;
   if (now !== chatDrawn) {
     chatDrawn = now;
+    $('#model').replaceChildren(...Object.entries(c.models).map(([v, t]) => h('option', {value: v, selected: v === c.model}, t)));
     const log = $('#log'), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80, first = !log.childElementCount;
     const rows = [];
     for (const m of c.messages) {

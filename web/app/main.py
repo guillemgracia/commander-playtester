@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import decks as dk
-from .agent import Agent
+from .agent import MODELS, Agent
 from .db import DB
 from .runner import Engine, Runner
 from .stats import summarize
@@ -242,6 +242,18 @@ def chat(deck_id: int):
 def say(deck_id: int, body: Say):
     need(db.one("SELECT id FROM decks WHERE id=?", deck_id))
     agent.send(deck_id, body.text)
+    return {"ok": True}
+
+
+class Model(BaseModel):
+    model: str
+
+
+@app.put("/api/chat/model")
+def choose_model(body: Model):
+    if body.model not in MODELS:
+        raise dk.DeckError("The chat does not offer that model")
+    db.set_setting("agent_model", body.model)
     return {"ok": True}
 
 

@@ -14,6 +14,8 @@ from .stats import summarize
 log = logging.getLogger("agent")
 
 MODEL = os.environ.get("AGENT_MODEL", "claude-opus-5-6")
+MODELS = {"claude-opus-5-6": "Opus 5.6, best advice", "claude-sonnet-5-6": "Sonnet 5.6, half the price", "claude-haiku-5-5": "Haiku 5.5, cheapest"}
+MODELS.setdefault(MODEL, MODEL)
 MAX_STEPS = 25
 BETAS = ["server-side-fallback-2026-07-01", "thinking-binding-controls-2026-08-01"]
 
@@ -295,6 +297,11 @@ class Agent:
     def chat_no(self, deck_id):
         return self.db.get_setting(f"chat:{deck_id}", 1)
 
+    @property
+    def model(self):
+        chosen = self.db.get_setting("agent_model", MODEL)
+        return chosen if chosen in MODELS else MODEL
+
     def rows(self, deck_id):
         return self.db.all("SELECT role, content FROM messages WHERE deck_id=? AND chat=? ORDER BY id", deck_id, self.chat_no(deck_id))
 
@@ -311,7 +318,7 @@ class Agent:
             if text or did:
                 out.append({"role": m["role"], "text": text, "did": did})
         live = self.live.get(deck_id) or {}
-        return {"enabled": self.client is not None, "messages": out, "busy": bool(live.get("busy")),
+        return {"enabled": self.client is not None, "model": self.model, "models": MODELS, "messages": out, "busy": bool(live.get("busy")),
                 "partial": live.get("text", ""), "doing": live.get("doing"), "error": live.get("error")}
 
     def send(self, deck_id, text):
@@ -355,14 +362,16 @@ class Agent:
             state.update(busy=False, text="", doing=None)
 
     def _loop(self, deck_id, state):
-        tools, bad_json = ToolBox(self.db, deck_id), 0
+        tools, bad_json, model = ToolBox(self.db, deck_id), 0, self.model
+        # on a refusal Anthropic retries with another model; Haiku has no such fallback
+        extra = {} if "haiku" in model else {"fallbacks": "default"}
         for _ in range(MAX_STEPS):
             state.update(text="", doing="Thinking")
             messages = [{"role": m["role"], "content": json.loads(m["content"])} for m in self.rows(deck_id)]
             try:
                 with self.client.beta.messages.stream(
-                        model=MODEL, max_tokens=32000, system=SYSTEM, tools=TOOL_SPECS, messages=messages, betas=BETAS,
-                        fallbacks="default", output_config={"effort": "medium"}, cache_control={"type": "ephemeral"},
+                        model=model, max_tokens=32000, system=SYSTEM, tools=TOOL_SPECS, messages=messages, betas=BETAS,
+                        **extra, output_config={"effort": "medium"}, cache_control={"type": "ephemeral"},
                         # an update of this app may change the prompt or the tools under a stored chat
                         thinking={"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}) as stream:
                     for event in stream:

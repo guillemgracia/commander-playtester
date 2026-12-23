@@ -23,7 +23,7 @@ To update, open the stack and choose **Pull and redeploy** with **Re-pull image*
 | `ARCHIDEKT_USER` | `guillemgraciasola` | Whose public decks to load on first start |
 | `APP_PASSWORD` | empty | If set, the browser asks for it (any username) |
 | `ANTHROPIC_API_KEY` | empty | Turns on the deck chat. [Create a key](https://platform.claude.com/settings/keys); use is billed to it |
-| `AGENT_MODEL` | `claude-opus-5-6` | Claude model behind the chat |
+| `AGENT_MODEL` | `claude-opus-5-6` | Claude model the chat starts with. The chat has its own picker |
 | `WORKERS` | `2` | Games at the same time, about 3 GB of RAM each |
 | `AIS` | `heuristic` | Computer players on offer. `heuristic,mc` adds an experimental look-ahead AI |
 | `TZ` | `Europe/Madrid` | Time zone of the daily sync, at 04:00 |

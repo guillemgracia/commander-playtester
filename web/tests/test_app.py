@@ -222,6 +222,17 @@ def test_chat_records_suggestions(web, claude):
     assert web.get(f"/api/decks/{deck}/chat").json()["messages"] == []
 
 
+def test_chat_model_choice(web, claude):
+    deck = add(web, "Model deck")
+    assert web.put("/api/chat/model", json={"model": "nope"}).status_code == 400
+    for model, falls_back in (("claude-haiku-5-5", False), ("claude-opus-5-6", True)):
+        web.put("/api/chat/model", json={"model": model})
+        claude.SCRIPT[:] = [claude.text("hi")]
+        web.post(f"/api/decks/{deck}/chat", json={"text": "x"})
+        assert finished_chat(web, deck)["error"] is None
+        assert claude.REQUESTS[-1]["model"] == model and ("fallbacks" in claude.REQUESTS[-1]) == falls_back
+
+
 def test_agent_tools(web, claude):
     from app.agent import ToolBox
     box = ToolBox(main.db, add(web, "Tools deck"))
