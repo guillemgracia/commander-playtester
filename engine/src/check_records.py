@@ -23,8 +23,8 @@ for path in sys.argv[1:]:
         elif c["decision"] in ("attack", "block"):
             real += 1
             own, key = ("attackers", "can_attack") if c["decision"] == "attack" else ("blockers", "can_block")
-            legal = {str(x["id"]): x.get(key, []) for x in c[own]}
-            if any(k not in legal or v not in legal[k] for k, v in chosen.items()): problems[f"illegal {c['decision']}"] += 1
+            legal = {str(x["id"]): x.get(key) for x in c.get(own, [])}   # None: the source doesn't say what was legal
+            if any(k not in legal or (legal[k] is not None and v not in legal[k]) for k, v in chosen.items()): problems[f"illegal {c['decision']}"] += 1
         elif c["decision"] == "mulligan":
             real += 1
             if not isinstance(chosen, bool): problems["mulligan without true/false"] += 1
