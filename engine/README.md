@@ -8,8 +8,9 @@ Plays 4-player Commander games headless with [Forge](https://github.com/Card-For
 | `src/parse_log.py` | Turns an event log into a JSON result |
 | `src/engine.py` | HTTP service, game queue and worker pool; unfinished games restart after a reboot |
 | `src/make_pods.py`, `src/run_shard.sh` | Batch runs outside the container, used for the bake-off |
+| `src/check_records.py` | Checks recorded choices against `docs/decision-format.md` |
 | `src/smoke_test.py` | End-to-end check: `python3 src/smoke_test.py http://host:8081 <folder with .dck files>` |
-| `src/RemotePlayer.java` | Lets a program outside Forge play a seat |
+| `src/SeatPlayer.java` | Records a seat's choices, and lets a program outside Forge make them |
 | `src/example_player.py` | A small outside player to copy |
 | `ais.json` | Forge's own AIs that the engine can offer, with their labels |
 | `profiles/` | Forge's AI profiles, plus `Heuristic` (Default with the Monte Carlo layer off) |
@@ -25,6 +26,10 @@ Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker
 - `GET /games/{id}/log`: readable game log. `DELETE /games/{id}`: cancels and forgets the game.
 
 A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` true. Leave those out of win rates. `turns` counts every player's turn; `commander_cast_turn` and `lands_by_turn_5` use the seat's own turns; `eliminated_turn` uses the game's turn count. `mulligans` includes the free first one.
+
+## Recording choices
+
+`RECORD=1 src/run_shard.sh pods.tsv out` also writes `<pod>.jsonl.gz` with every choice of every seat, as described in [docs/decision-format.md](docs/decision-format.md). Recorded games can differ slightly from unrecorded ones with the same seed.
 
 ## External AIs
 

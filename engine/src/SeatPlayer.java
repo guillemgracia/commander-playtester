@@ -16,11 +16,12 @@ import java.time.Duration;
 import java.util.*;
 
 /**
- * A seat whose main decisions are made by an outside program over HTTP; see "External AIs" in the README.
- * The program chooses what to play, attacks, blocks and mulligans. Forge's rule-based AI settles the rest
- * (targets, modes, payment, triggers) and steps in whenever the program fails or gives an unusable answer.
+ * A seat whose main decisions (plays, attacks, blocks, mulligans) can be recorded for training, and can be made by
+ * an outside program over HTTP. See docs/decision-format.md for the records and "External AIs" in the README.
+ * Without a program, Forge's AI decides. With one, Forge's rule-based AI still settles the rest (targets, modes,
+ * payment, triggers) and steps in whenever the program fails or gives an unusable answer.
  */
-final class RemotePlayer extends LobbyPlayerAi {
+final class SeatPlayer extends LobbyPlayerAi {
     private static final Gson GSON = new Gson();
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private static final Duration ANSWER_TIME = Duration.ofSeconds(Integer.getInteger("remote.timeout", 60));
@@ -28,16 +29,18 @@ final class RemotePlayer extends LobbyPlayerAi {
     private static final int MAX_PLAYS_PER_TURN = 40;
     private static final int MAX_CONSECUTIVE_FAILURES = 5;
 
-    private final URI url;
+    private final URI url; // null: Forge decides
     private final String gameId;
+    private final List<String> records; // null: not recorded
     int asked, fellBack;
     private int failures;
     String lastProblem = "";
 
-    RemotePlayer(String name, String url, String gameId) {
+    SeatPlayer(String name, String url, String gameId, List<String> records) {
         super(name, null);
-        this.url = URI.create(url);
+        this.url = url == null ? null : URI.create(url);
         this.gameId = gameId;
+        this.records = records;
     }
 
     @Override
@@ -47,16 +50,34 @@ final class RemotePlayer extends LobbyPlayerAi {
         return p;
     }
 
-    /** Sends one question; null means the caller must fall back to Forge. */
-    private JsonObject ask(String decision, Player me, Map<String, Object> extra) {
-        asked++;
-        if (failures >= MAX_CONSECUTIVE_FAILURES) { fellBack++; return null; } // it is down: do not wait for it again
+    boolean isRemote() { return url != null; }
+
+    private static Map<String, Object> question(String decision, Player me, Map<String, Object> extra) {
         Map<String, Object> q = new LinkedHashMap<>();
         q.put("decision", decision);
-        q.put("game", gameId);
         q.put("seat", me.getName());
         q.put("state", state(me));
         q.putAll(extra);
+        return q;
+    }
+
+    private void record(Map<String, Object> question, Object chosen) {
+        if (records == null) { return; }
+        Map<String, Object> o = new LinkedHashMap<>();
+        o.put("type", "choice");
+        o.put("n", records.size());
+        o.putAll(question);
+        o.put("chosen", chosen);
+        records.add(GSON.toJson(o));
+    }
+
+    /** Sends one question; null means Forge decides. */
+    private JsonObject ask(Map<String, Object> question) {
+        if (url == null) { return null; }
+        asked++;
+        if (failures >= MAX_CONSECUTIVE_FAILURES) { fellBack++; return null; } // it is down: do not wait for it again
+        Map<String, Object> q = new LinkedHashMap<>(question);
+        q.put("game", gameId);
         try {
             HttpRequest r = HttpRequest.newBuilder(url).timeout(ANSWER_TIME).header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(q))).build();
@@ -148,23 +169,27 @@ final class RemotePlayer extends LobbyPlayerAi {
     // ---- the decisions
 
     private static final class Controller extends PlayerControllerAi {
-        private final RemotePlayer remote;
+        private final SeatPlayer seat;
         private int turn = -1, plays;
 
-        Controller(Game game, Player p, RemotePlayer remote) {
-            super(game, p, remote);
-            this.remote = remote;
+        Controller(Game game, Player p, SeatPlayer seat) {
+            super(game, p, seat);
+            this.seat = seat;
         }
 
         @Override
         public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
-            JsonObject a = remote.ask("mulligan", player, Map.of("cards_to_bottom", cardsToReturn, "going_first", firstPlayer == player));
+            Map<String, Object> q = question("mulligan", player, Map.of("cards_to_bottom", cardsToReturn, "going_first", firstPlayer == player));
+            Boolean keep = null;
+            JsonObject a = seat.ask(q);
             if (a != null) {
                 try {
-                    return a.get("keep").getAsBoolean();
-                } catch (RuntimeException e) { remote.refuse("mulligan: " + e); }
+                    keep = a.get("keep").getAsBoolean();
+                } catch (RuntimeException e) { seat.refuse("mulligan: " + e); }
             }
-            return super.mulliganKeepHand(firstPlayer, cardsToReturn);
+            if (keep == null) { keep = super.mulliganKeepHand(firstPlayer, cardsToReturn); }
+            seat.record(q, keep);
+            return keep;
         }
 
         @Override
@@ -176,18 +201,60 @@ final class RemotePlayer extends LobbyPlayerAi {
             List<Map<String, Object>> options = new ArrayList<>();
             List<SpellAbility> legal = options(g, options);
             if (legal.isEmpty()) { return null; }
-            JsonObject a = remote.ask("play", player, Map.of("options", options));
+            Map<String, Object> q = question("play", player, Map.of("options", options));
+            JsonObject a = seat.ask(q);
             if (a != null) {
                 try {
                     int i = a.get("choice").getAsInt();
-                    if (i == 0) { return null; }
+                    SpellAbility pick = i == 0 ? null : legal.get(i - 1);
+                    seat.record(q, i);
+                    if (pick == null) { return null; }
                     plays++;
-                    return new ArrayList<>(List.of(legal.get(i - 1)));
-                } catch (RuntimeException e) { remote.refuse("play: " + e); }
+                    return new ArrayList<>(List.of(pick));
+                } catch (RuntimeException e) { seat.refuse("play: " + e); }
             }
             List<SpellAbility> forge = super.chooseSpellAbilityToPlay();
-            if (forge != null) { plays++; }
+            if (forge == null || forge.isEmpty()) {
+                seat.record(q, 0);
+                return forge;
+            }
+            plays++;
+            seat.record(q, idOf(forge.get(0), legal, options));
             return forge;
+        }
+
+        /** Which option Forge took. A play the list missed is added to it, so the record always holds the choice. */
+        private int idOf(SpellAbility took, List<SpellAbility> legal, List<Map<String, Object>> options) {
+            int sameCard = 0;
+            for (int i = 0; i < legal.size(); i++) {
+                SpellAbility sa = legal.get(i);
+                if (sa == took) { return i + 1; }
+                if (sa.getHostCard().getId() == took.getHostCard().getId() && describe(sa).equals(describe(took))) { sameCard = i + 1; }
+            }
+            if (sameCard > 0) { return sameCard; }
+            Map<String, Object> o = option(options.size(), took);
+            o.put("unlisted", true);
+            options.add(o);
+            return options.size() - 1;
+        }
+
+        private static String describe(SpellAbility sa) {
+            return sa.isLandAbility() ? "Play " + sa.getHostCard().getName() : sa.toString();
+        }
+
+        private static Map<String, Object> option(int id, SpellAbility sa) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("id", id);
+            o.put("card", sa.getHostCard().getName());
+            o.put("card_id", sa.getHostCard().getId());
+            o.put("kind", sa.isLandAbility() ? "land" : sa.isSpell() ? "spell" : "ability");
+            o.put("text", describe(sa));
+            if (sa.usesTargeting() && sa.getTargets() != null) {
+                List<String> targets = new ArrayList<>();
+                for (GameObject t : sa.getTargets()) { targets.add(String.valueOf(t)); }
+                o.put("targets", targets);
+            }
+            return o;
         }
 
         /** Option 0 is passing. A play that needs targets is offered only when Forge's AI found targets for it. */
@@ -222,17 +289,7 @@ final class RemotePlayer extends LobbyPlayerAi {
                     continue; // Forge cannot judge this one: leave it out
                 }
                 legal.add(sa);
-                Map<String, Object> o = new LinkedHashMap<>();
-                o.put("id", legal.size());
-                o.put("card", sa.getHostCard().getName());
-                o.put("card_id", sa.getHostCard().getId());
-                o.put("kind", sa.isLandAbility() ? "land" : sa.isSpell() ? "spell" : "ability");
-                o.put("text", sa.isLandAbility() ? "Play " + sa.getHostCard().getName() : sa.toString());
-                if (sa.usesTargeting() && sa.getTargets() != null) {
-                    List<String> targets = new ArrayList<>();
-                    for (GameObject t : sa.getTargets()) { targets.add(String.valueOf(t)); }
-                    o.put("targets", targets);
-                }
+                Map<String, Object> o = option(legal.size(), sa);
                 o.put("forge_would_play", advised);
                 out.add(o);
             }
@@ -281,7 +338,8 @@ final class RemotePlayer extends LobbyPlayerAi {
                 can.add(o);
             }
             if (mine.isEmpty()) { return; }
-            JsonObject a = remote.ask("attack", player, Map.of("attackers", can, "defenders", whom));
+            Map<String, Object> q = question("attack", player, Map.of("attackers", can, "defenders", whom));
+            JsonObject a = seat.ask(q);
             if (a != null) {
                 try {
                     for (Map.Entry<String, JsonElement> e : a.getAsJsonObject("attacks").entrySet()) {
@@ -290,14 +348,21 @@ final class RemotePlayer extends LobbyPlayerAi {
                         if (!CombatUtil.canAttack(c, d)) { throw new IllegalArgumentException(c + " cannot attack " + d); }
                         combat.addAttacker(c, d);
                     }
-                    if (CombatUtil.validateAttackers(combat)) { return; }
+                    if (CombatUtil.validateAttackers(combat)) { recordAttacks(q, combat); return; }
                     throw new IllegalArgumentException("illegal set of attackers");
                 } catch (RuntimeException e) {
-                    remote.refuse("attack: " + e);
+                    seat.refuse("attack: " + e);
                     for (Card c : new ArrayList<>(combat.getAttackers())) { combat.removeFromCombat(c); }
                 }
             }
             super.declareAttackers(attacker, combat);
+            recordAttacks(q, combat);
+        }
+
+        private void recordAttacks(Map<String, Object> q, Combat combat) {
+            Map<String, String> chosen = new LinkedHashMap<>();
+            for (Card c : combat.getAttackers()) { chosen.put(String.valueOf(c.getId()), key(combat.getDefenderByAttacker(c))); }
+            seat.record(q, chosen);
         }
 
         @Override
@@ -321,7 +386,8 @@ final class RemotePlayer extends LobbyPlayerAi {
                 can.add(o);
             }
             if (mine.isEmpty()) { return; }
-            JsonObject a = remote.ask("block", player, Map.of("attackers", coming, "blockers", can));
+            Map<String, Object> q = question("block", player, Map.of("attackers", coming, "blockers", can));
+            JsonObject a = seat.ask(q);
             if (a != null) {
                 try {
                     for (Map.Entry<String, JsonElement> e : a.getAsJsonObject("blocks").entrySet()) {
@@ -331,14 +397,23 @@ final class RemotePlayer extends LobbyPlayerAi {
                         combat.addBlocker(x, c);
                     }
                     String problem = CombatUtil.validateBlocks(combat, defender);
-                    if (problem == null) { return; }
+                    if (problem == null) { recordBlocks(q, mine.values(), combat); return; }
                     throw new IllegalArgumentException(problem);
                 } catch (RuntimeException e) {
-                    remote.refuse("block: " + e);
+                    seat.refuse("block: " + e);
                     for (Card c : mine.values()) { combat.undoBlockingAssignment(c); }
                 }
             }
             super.declareBlockers(defender, combat);
+            recordBlocks(q, mine.values(), combat);
+        }
+
+        private void recordBlocks(Map<String, Object> q, Collection<Card> mine, Combat combat) {
+            Map<String, String> chosen = new LinkedHashMap<>();
+            for (Card c : mine) {
+                for (Card x : combat.getAttackersBlockedBy(c)) { chosen.put(String.valueOf(c.getId()), String.valueOf(x.getId())); }
+            }
+            seat.record(q, chosen);
         }
     }
 }
