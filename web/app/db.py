@@ -60,6 +60,31 @@ CREATE TABLE IF NOT EXISTS games(
 );
 CREATE INDEX IF NOT EXISTS games_run ON games(run_id);
 CREATE INDEX IF NOT EXISTS games_status ON games(status);
+CREATE TABLE IF NOT EXISTS cards(    -- what is known about each card, by name
+  name TEXT PRIMARY KEY COLLATE NOCASE,
+  front TEXT NOT NULL COLLATE NOCASE,
+  info TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cards_front ON cards(front);
+CREATE TABLE IF NOT EXISTS collection(name TEXT PRIMARY KEY COLLATE NOCASE, qty INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS suggestions(
+  id INTEGER PRIMARY KEY,
+  deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+  add_card TEXT,
+  cut_card TEXT,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',   -- open | accepted | dismissed
+  created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages(     -- append-only: the agent's history must not be edited
+  id INTEGER PRIMARY KEY,
+  deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+  chat INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_deck ON messages(deck_id, chat);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -99,12 +124,31 @@ class DB:
     def cards(self, snapshot):
         return json.loads(self.one("SELECT cards FROM snapshots WHERE hash=?", snapshot)["cards"])
 
+    def save_cards(self, infos):
+        with self.lock:
+            self.con.executemany("INSERT OR REPLACE INTO cards VALUES(?,?,?)",
+                                 [(i["name"], i["name"].split(" // ")[0], json.dumps(i)) for i in infos])
+
+    def card(self, name):
+        row = self.one("SELECT info FROM cards WHERE name=?1 OR front=?1 ORDER BY name=?1 DESC LIMIT 1", name)
+        return json.loads(row["info"]) if row else None
+
+    def owned(self, name):
+        """Copies in the collection, or None before the first collection sync."""
+        if not self.one("SELECT 1 FROM collection LIMIT 1"):
+            return None
+        row = self.one("SELECT SUM(qty) n FROM collection WHERE name=?1 OR name IN"
+                       " (SELECT name FROM cards WHERE front=?1)", name)
+        return row["n"] or 0
+
     def save_deck(self, deck, kind):
         """Insert or update a deck from an importer. Returns its id."""
         now = time.time()
         with self.lock:
-            self.run("INSERT OR IGNORE INTO snapshots VALUES(?,?,?)",
+            # same hash means same cards, but categories and prices may have changed
+            self.run("INSERT INTO snapshots VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET cards=excluded.cards",
                      deck["hash"], json.dumps(deck["cards"]), now)
+            self.save_cards(deck.get("infos", []))
             old = self.one("SELECT id, kind FROM decks WHERE source=? AND source_id=?",
                            deck["source"], deck["source_id"])
             values = (deck["name"], deck.get("owner"), deck.get("art"), deck.get("bracket"),

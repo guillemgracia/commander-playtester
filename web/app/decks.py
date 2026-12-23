@@ -68,7 +68,7 @@ def archidekt_list(username):
             owner = (d.get("owner") or {}).get("username", "")
             # Archidekt ignores filters it does not know and then lists everyone's decks.
             if owner.lower() == username.lower() and d.get("deckFormat") == COMMANDER_FORMAT:
-                found.append({"id": str(d["id"]), "updated": d.get("updatedAt"),
+                found.append({"id": str(d["id"]), "owner_id": d["owner"].get("id"), "updated": d.get("updatedAt"),
                               "theorycrafted": bool(d.get("theorycrafted"))})
         if not data.get("next"):
             return found
@@ -77,9 +77,37 @@ def archidekt_list(username):
     return found
 
 
+def card_info(card):
+    """The facts kept about a card, from an Archidekt card object."""
+    o = card["oracleCard"]
+    types = o.get("types") or []
+    faces = o.get("faces") or []
+    line = " ".join([*(o.get("superTypes") or []), *types])
+    if o.get("subTypes"):
+        line += " - " + " ".join(o["subTypes"])
+    prices = card.get("prices") or {}
+    return {
+        "name": o["name"], "uid": card.get("uid"), "layout": o.get("layout"),
+        "type": "Land" if "Land" in types else next((t for t in TYPES if t in types), "Other"),
+        "type_line": line,
+        "colors": "".join(COLOR_LETTERS.get(c, "") for c in o.get("colorIdentity") or []),
+        "cmc": o.get("cmc") or 0,
+        "mana": o.get("manaCost") or next((f["manaCost"] for f in faces if f.get("manaCost")), ""),
+        "text": o.get("text") or "\n//\n".join(f.get("text") or "" for f in faces),
+        "power": o.get("power") or None, "toughness": o.get("toughness") or None,
+        "price": prices.get("cmMinimum") or prices.get("cm") or prices.get("cmfoil") or None,
+        "game_changer": bool(o.get("gameChanger")),
+        "legal": (o.get("legalities") or {}).get("commander") == "legal",
+        "tags": (o.get("oTags") or [])[:25],
+    }
+
+
+IN_DECK = ("name", "uid", "layout", "type", "colors", "cmc", "mana", "price", "game_changer")
+
+
 def parse_archidekt(data):
     categories = {c["name"]: c for c in data.get("categories") or []}
-    cards = []
+    cards, infos = [], []
     for row in data.get("cards") or []:
         if row.get("deletedAt"):
             continue
@@ -87,25 +115,58 @@ def parse_archidekt(data):
         first = categories.get(names[0], {}) if names else {}
         if first.get("includedInDeck") is False:
             continue
-        oracle = row["card"]["oracleCard"]
-        types = oracle.get("types") or []
+        info = card_info(row["card"])
+        infos.append(info)
         cards.append({
-            "name": oracle["name"],
+            **{k: info[k] for k in IN_DECK},
             "qty": row.get("quantity", 1),
             "commander": bool(first.get("isPremier")) or bool(names and names[0] == "Commander"),
-            "type": next((t for t in TYPES if t in types), "Other") if "Land" not in types else "Land",
-            "colors": "".join(COLOR_LETTERS.get(c, "") for c in oracle.get("colorIdentity") or []),
-            "layout": oracle.get("layout"),
-            "uid": row["card"].get("uid"),
-            "game_changer": bool(oracle.get("gameChanger")),
+            "category": names[0] if names else row["card"]["oracleCard"].get("defaultCategory") or info["type"],
         })
-    return finish({
+    deck = finish({
         "source": "archidekt", "source_id": str(data["id"]), "name": data["name"],
         "owner": (data.get("owner") or {}).get("username"),
         "art": data.get("customFeatured") or data.get("featured") or None,
         "bracket": data.get("edhBracket"), "updated": data.get("updatedAt"),
         "theorycrafted": bool(data.get("theorycrafted")),
     }, cards)
+    deck["infos"] = infos
+    return deck
+
+
+def archidekt_search(query, limit=None):
+    """Cards for a Scryfall-style query."""
+    data = fetch_json("https://archidekt.com/api/cards/scryfall/", "Archidekt's card search",
+                      {"search": query, "page": 1})
+    return [card_info(c) for c in (data.get("results") or [])[:limit]]
+
+
+def lookup_cards(names):
+    """Facts for cards by exact name. Unknown names are simply missing from the answer."""
+    found, names = [], [n.replace('"', "") for n in dict.fromkeys(names)]
+    for i in range(0, len(names), 15):
+        found += archidekt_search("(" + " or ".join(f'!"{n}"' for n in names[i:i + 15]) + ")")
+        time.sleep(0.3)
+    return found
+
+
+def archidekt_collection(user_id, progress=lambda done, total: None):
+    """Everything in a public collection: ({name: quantity}, card facts)."""
+    owned, infos, page, seen = {}, {}, 1, 0
+    while True:
+        data = fetch_json(f"https://archidekt.com/api/collection/{user_id}/",
+                          "Your Archidekt collection", {"page": page})
+        rows = data.get("results") or []
+        for row in rows:
+            info = card_info(row["card"])
+            owned[info["name"]] = owned.get(info["name"], 0) + (row.get("quantity") or 0)
+            infos.setdefault(info["name"], info)
+        seen += len(rows)
+        progress(seen, data.get("count") or 0)
+        if not data.get("next") or not rows:
+            return owned, list(infos.values())
+        page += 1
+        time.sleep(0.3)
 
 
 def archidekt_deck(deck_id):
@@ -252,3 +313,19 @@ def to_dck(name, cards, renames=None):
         return [f"{c['qty']} {renames.get(forge_name(c), forge_name(c))}"
                 for c in cards if bool(c["commander"]) == commander]
     return "\n".join(["[metadata]", f"Name={clean}", "[Commander]", *lines(True), "[Main]", *lines(False)]) + "\n"
+
+
+def edhrec_recommendations(slug):
+    """Cards EDHREC players put with a commander: {name, synergy, share, list}."""
+    data = fetch_json(f"{EDHREC}/commanders/{slug}.json", f"EDHREC's page for {slug}")
+    moved = re.match(r"/commanders/([a-z0-9-]+)", str(data.get("redirect") or ""))
+    if moved:
+        data = fetch_json(f"{EDHREC}/commanders/{moved.group(1)}.json", f"EDHREC's page for {slug}")
+    out = {}
+    for group in data.get("container", {}).get("json_dict", {}).get("cardlists") or []:
+        for v in group.get("cardviews") or []:
+            decks, possible = v.get("num_decks"), v.get("potential_decks")
+            out.setdefault(v["name"], {"name": v["name"], "list": group.get("header"),
+                                       "synergy": round(v["synergy"], 2) if v.get("synergy") is not None else None,
+                                       "share": round(decks / possible, 2) if decks and possible else None})
+    return list(out.values())

@@ -14,6 +14,8 @@ class Sync:
         self.db, self.hour = db, hour
         self.lock = threading.Lock()
         self.state = {"running": False, "error": None, "finished": db.get_setting("last_sync")}
+        self.collection = {"running": False, "error": None, "finished": db.get_setting("last_collection"),
+                           "done": 0, "total": 0}
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -21,6 +23,8 @@ class Sync:
     def _loop(self):
         if self.db.get_setting("username") and not self.state["finished"]:
             self.sync()
+        else:
+            self.sync_collection()      # a restart may have cut the last one short
         while True:
             now = dt.datetime.now()
             due = now.replace(hour=self.hour, minute=0, second=0, microsecond=0)
@@ -39,6 +43,7 @@ class Sync:
         self.state.update(running=True, error=None)
         try:
             errors = self._pull(username)
+            threading.Thread(target=self.sync_collection, daemon=True).start()
             self.state["finished"] = time.time()
             self.db.set_setting("last_sync", self.state["finished"])
             if errors:
@@ -54,6 +59,8 @@ class Sync:
 
     def _pull(self, username):
         listed = dk.archidekt_list(username)
+        if listed and listed[0].get("owner_id"):
+            self.db.set_setting("user_id", listed[0]["owner_id"])
         known = {d["source_id"]: d for d in
                  self.db.all("SELECT * FROM decks WHERE source='archidekt' AND kind='mine'")}
         errors = []
@@ -82,3 +89,27 @@ class Sync:
             elif listed or (d["owner"] or "").lower() != username.lower():
                 self.db.run("UPDATE decks SET archived=1 WHERE id=?", d["id"])
         return errors
+
+    def sync_collection(self, force=False):
+        """The whole collection takes minutes to read, so it is refreshed at most twice a day."""
+        user_id, c = self.db.get_setting("user_id"), self.collection
+        if not user_id or c["running"] or (not force and time.time() - (c["finished"] or 0) < 43200):
+            return
+        c.update(running=True, error=None, done=0, total=0)
+        try:
+            owned, infos = dk.archidekt_collection(user_id, lambda d, t: c.update(done=d, total=t))
+            with self.db.lock:
+                self.db.save_cards(infos)
+                self.db.con.execute("BEGIN")
+                self.db.con.execute("DELETE FROM collection")
+                self.db.con.executemany("INSERT INTO collection VALUES(?,?)", list(owned.items()))
+                self.db.con.execute("COMMIT")
+            c["finished"] = time.time()
+            self.db.set_setting("last_collection", c["finished"])
+        except dk.DeckError as e:
+            c["error"] = str(e)
+        except Exception as e:
+            log.exception("collection sync failed")
+            c["error"] = f"Collection sync failed: {e}"
+        finally:
+            c["running"] = False

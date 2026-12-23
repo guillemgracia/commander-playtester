@@ -7,7 +7,7 @@ Plays automated 4-player Commander games with your Archidekt decks, using Forge 
 
 ## Deploy with Portainer
 
-GitHub builds both images on every push to `main` and stores them in GitHub's registry (`ghcr.io`). They are private, like this repository, so Portainer needs a token once.
+GitHub builds both images on every push to `main` and stores them in GitHub's registry (`ghcr.io`). The images are private, like this repository, so Portainer needs a token once.
 
 1. On GitHub, create a [classic token](https://github.com/settings/tokens/new?scopes=repo,read:packages&description=Portainer) with `repo` and `read:packages`.
 2. In Portainer, go to **Registries > Add registry > Custom**. URL `ghcr.io`, authentication on, your GitHub username and the token.
@@ -22,6 +22,8 @@ To update, open the stack and choose **Pull and redeploy** with **Re-pull image*
 | `PORT` | `8080` | Port on the PC |
 | `ARCHIDEKT_USER` | `guillemgraciasola` | Whose public decks to load on first start |
 | `APP_PASSWORD` | empty | If set, the browser asks for it (any username) |
+| `ANTHROPIC_API_KEY` | empty | Turns on the deck chat. [Create a key](https://platform.claude.com/settings/keys); use is billed to it |
+| `AGENT_MODEL` | `claude-opus-5-6` | Claude model behind the chat |
 | `WORKERS` | `2` | Games at the same time, about 3 GB of RAM each |
 | `AIS` | `heuristic` | Computer players on offer. `heuristic,mc` adds an experimental look-ahead AI |
 | `TZ` | `Europe/Madrid` | Time zone of the daily sync, at 04:00 |
@@ -31,6 +33,8 @@ Do not expose the port to the internet. Use it at home or over Tailscale.
 ## Notes
 
 - Archidekt only lists public decks. Add unlisted ones by link, and private ones as text.
+- Your Archidekt collection must be public. It is read in full at most twice a day, which takes a few minutes.
+- The chat sends the deck, the cards it looks up and your messages to Anthropic. Everything else stays on the PC.
 - Win rates are compared with 25%, an even share in a 4-player game. Forge plays combo and control decks poorly, so compare decks with each other rather than reading the numbers as absolute strength.
 - Games over the time limit and failed games are left out of the win rate.
 

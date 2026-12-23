@@ -4,9 +4,11 @@ import logging
 import os
 import random
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -14,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import decks as dk
+from .agent import Agent
 from .db import DB
 from .runner import Engine, Runner
 from .stats import summarize
@@ -28,6 +31,7 @@ if os.environ.get("ARCHIDEKT_USER") and not db.get_setting("username"):
 engine = Engine(os.environ.get("ENGINE_URL", "http://engine:8081"))
 runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S", "900")))
 sync = Sync(db, int(os.environ.get("SYNC_HOUR", "4")))
+agent = Agent(db)
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 
@@ -98,7 +102,9 @@ def healthz():
 
 @app.get("/api/status")
 def status():
-    return {"username": db.get_setting("username"), "sync": sync.state, "engine": engine.health()}
+    return {"username": db.get_setting("username"), "sync": sync.state,
+            "collection": {**sync.collection, "cards": db.one("SELECT COALESCE(SUM(qty),0) n FROM collection")["n"]},
+            "engine": engine.health()}
 
 
 class Settings(BaseModel):
@@ -158,6 +164,29 @@ def import_deck(body: Import):
     return {"id": db.save_deck(deck, kind)}
 
 
+learning = set()
+
+
+def learn_cards(names):
+    """Looks cards up in the background, each name once: pasted and EDHREC lists carry only names."""
+    names = [n for n in names if n not in learning]
+    if names:
+        learning.update(names)
+        threading.Thread(target=lambda: db.save_cards(dk.lookup_cards(names)), daemon=True).start()
+
+
+def suggestions(deck_id, cards):
+    here = {c["name"] for c in cards}
+    out = []
+    for s in db.all("SELECT * FROM suggestions WHERE deck_id=? ORDER BY id DESC", deck_id):
+        info = db.card(s["add_card"]) if s["add_card"] else None
+        old = db.card(s["cut_card"]) if s["cut_card"] else None
+        out.append({**{k: s[k] for k in ("id", "add_card", "cut_card", "reason", "status")},
+                    "add": info, "cut": old, "owned": db.owned(s["add_card"]) if s["add_card"] else None,
+                    "applied": (not s["add_card"] or s["add_card"] in here) and (not s["cut_card"] or s["cut_card"] not in here)})
+    return out
+
+
 @app.get("/api/decks/{deck_id}")
 def get_deck(deck_id: int):
     d = need(db.one("SELECT * FROM decks WHERE id=?", deck_id))
@@ -167,7 +196,13 @@ def get_deck(deck_id: int):
         if s["games"] or v["hash"] == d["snapshot"]:
             versions.append({"hash": v["hash"], "created": v["created"], "current": v["hash"] == d["snapshot"],
                              **{k: s[k] for k in ("games", "wins", "win_rate", "interval")}})
-    return {**public_deck(d), "cards": db.cards(d["snapshot"]), "versions": versions,
+    cards = db.cards(d["snapshot"])
+    for c in cards:
+        c.update({k: v for k, v in (db.card(c["name"]) or {}).items() if k in dk.IN_DECK and c.get(k) in (None, "", "Other")})
+        c["owned"] = db.owned(c["name"])
+    if any(not c.get("uid") for c in cards):
+        learn_cards([c["name"] for c in cards if not c.get("uid")])
+    return {**public_deck(d), "cards": cards, "suggestions": suggestions(deck_id, cards), "versions": versions,
             "stats": summarize(games_of(deck_id, d["snapshot"])),
             "runs": [public_run(r) for r in db.all("SELECT * FROM runs WHERE deck_id=? ORDER BY id DESC", deck_id)]}
 
@@ -180,6 +215,60 @@ def delete_deck(deck_id: int):
     if d["source"] == "archidekt":
         db.set_setting("linked", [i for i in db.get_setting("linked", []) if i != d["source_id"]])
     db.run("UPDATE decks SET archived=1 WHERE id=?", deck_id)
+    return {"ok": True}
+
+
+class Verdict(BaseModel):
+    status: Literal["open", "accepted", "dismissed"]
+
+
+@app.post("/api/suggestions/{suggestion_id}")
+def judge(suggestion_id: int, body: Verdict):
+    need(db.one("SELECT id FROM suggestions WHERE id=?", suggestion_id))
+    db.run("UPDATE suggestions SET status=? WHERE id=?", body.status, suggestion_id)
+    return {"ok": True}
+
+
+class Say(BaseModel):
+    text: str = Field(min_length=1, max_length=20_000)
+
+
+@app.get("/api/decks/{deck_id}/chat")
+def chat(deck_id: int):
+    return agent.view(deck_id)
+
+
+@app.post("/api/decks/{deck_id}/chat", status_code=202)
+def say(deck_id: int, body: Say):
+    need(db.one("SELECT id FROM decks WHERE id=?", deck_id))
+    agent.send(deck_id, body.text)
+    return {"ok": True}
+
+
+@app.post("/api/decks/{deck_id}/chat/stop")
+def stop_chat(deck_id: int):
+    agent.stop(deck_id)
+    return {"ok": True}
+
+
+@app.post("/api/decks/{deck_id}/chat/new")
+def new_chat(deck_id: int):
+    agent.new_chat(deck_id)
+    return {"ok": True}
+
+
+@app.get("/api/card")
+def card(name: str):
+    info = db.card(name)
+    if not info:
+        db.save_cards(dk.lookup_cards([name]))
+        info = db.card(name)
+    return {**need(info), "owned": db.owned(name)}
+
+
+@app.post("/api/collection/sync", status_code=202)
+def sync_collection():
+    threading.Thread(target=sync.sync_collection, args=(True,), daemon=True).start()
     return {"ok": True}
 
 
