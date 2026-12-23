@@ -48,7 +48,7 @@ function drawSide() {
     const list = decks.filter(d => d.kind === kind && hit(d));
     return list.length ? [title && h('h2', {}, title), ...list.map(d =>
       h('button', {class: 'deck', 'aria-current': String(d.id === current), onclick: () => { location.hash = '#/deck/' + d.id; }},
-        art(d), h('span', {}, h('strong', {}, d.name), h('small', {}, d.commanders.join(' + ') || 'No commander')),
+        art(d), h('span', {}, h('strong', {}, d.name), h('small', {}, d.problems.length ? 'Unfinished: ' + d.problems[0].replace('The deck has ', '') : d.commanders.join(' + '))),
         d.games ? h('b', {title: 'Win rate over ' + many(d.games, 'game')}, pct(d.win_rate)) : ''))] : [];
   };
   const top = $('#decks').scrollTop;
@@ -100,9 +100,12 @@ function runForm(d) {
   const others = decks.filter(x => x.id !== d.id && !x.problems.length);
   const opp = [1, 2, 3].map(i => h('label', {class: 'opp', hidden: true}, 'Opponent ' + i, h('select', {id: 'opp' + i},
     ...others.map((x, j) => h('option', {value: x.id, selected: j === i - 1}, x.name)))));
-  const mode = h('select', {id: 'mode', onchange: () => opp.forEach(o => { o.hidden = mode.value !== 'decks'; })},
-    h('option', {value: 'random'}, d.bracket ? `Random EDHREC decks, bracket ${d.bracket}` : 'Random EDHREC decks'),
+  const mode = h('select', {id: 'mode', onchange: () => { const own = mode.value === 'decks'; opp.forEach(o => { o.hidden = !own; }); level.hidden = own; }},
+    h('option', {value: 'random'}, 'Random EDHREC decks'),
     others.length >= 3 && h('option', {value: 'decks'}, 'Decks I choose'));
+  const guess = d.bracket || d.estimate, bracket = h('select', {id: 'bracket'}, h('option', {value: ''}, 'Any'),
+    ...Object.entries(BRACKET).map(([n, t]) => h('option', {value: n, selected: +n === guess}, `${n}, ${t}`)));
+  const level = h('label', {}, 'Opponents\' bracket', bracket);
   const games = h('input', {id: 'games', type: 'number', min: 1, max: 1000, value: localStorage.games || 20, required: true});
   const ai = pick('ai'), oai = pick('oai'), sub = h('input', {id: 'sub', type: 'checkbox'}), err = h('p', {class: 'bad wide', role: 'alert'});
   const go = h('button', {disabled: !ais.length}, 'Start playtest');
@@ -110,11 +113,11 @@ function runForm(d) {
     e.preventDefault(); go.disabled = true; err.textContent = '';
     localStorage.games = games.value;
     try {
-      const r = await api('/runs', 'POST', {deck_id: d.id, games: +games.value, ai: ai.value, opponent_ai: oai.value, substitute: sub.checked,
+      const r = await api('/runs', 'POST', {deck_id: d.id, games: +games.value, ai: ai.value, opponent_ai: oai.value, substitute: sub.checked, bracket: +bracket.value || null,
         opponents: mode.value === 'decks' ? opp.map(o => +o.querySelector('select').value) : []});
       await refresh(true);
     } catch (x) { err.textContent = x.message; go.disabled = false; }
-  }}, h('label', {}, 'Games', games), h('label', {}, 'Opponents', mode), h('label', {}, 'Your deck is played by', ai), h('label', {}, 'Opponents are played by', oai),
+  }}, h('label', {}, 'Games', games), h('label', {}, 'Opponents', mode), level, h('label', {}, 'Your deck is played by', ai), h('label', {}, 'Opponents are played by', oai),
     ...opp, h('label', {class: 'check wide'}, sub, 'Replace cards Forge does not have with basic lands'), h('div', {class: 'row wide'}, go), err);
 }
 
@@ -124,7 +127,7 @@ function runTable(d) {
   return h('div', {class: 'scroll'}, h('table', {}, h('thead', {}, h('tr', {}, ...['Started', 'Opponents', 'Progress', 'Won', ''].map(t => h('th', {}, t)))),
     h('tbody', {}, ...d.runs.map(r => {
       const live = ['preparing', 'running'].includes(r.status);
-      return h('tr', {}, h('td', {}, when(r.created)), h('td', {}, r.opponents.mode === 'random' ? 'Random EDHREC' : 'Chosen decks'),
+      return h('tr', {}, h('td', {}, when(r.created)), h('td', {}, r.opponents.mode === 'random' ? 'Random EDHREC' + (r.opponents.bracket ? ', bracket ' + r.opponents.bracket : '') : 'Chosen decks'),
         h('td', {}, live && h('progress', {max: r.games, value: r.finished}), `${RUN[r.status]}, ${r.finished} of ${r.games}`,
           r.note && h('div', {class: 'small ' + (r.status === 'failed' ? 'bad' : 'dim')}, r.note)),
         h('td', {}, r.finished ? `${r.wins} (${pct(r.win_rate)})` : ''),
@@ -180,7 +183,7 @@ async function drawDeck(force) {
   $('#main').replaceChildren(
     h('div', {class: 'head'}, art(d), h('div', {}, h('h2', {}, d.name),
       h('p', {}, h('span', {class: 'pips'}, ...d.colors.map(c => h('span', {class: 'pip', style: 'background:' + PIP[c]}))), d.commanders.join(' + ')),
-      h('p', {class: 'dim small'}, [d.bracket && `Bracket ${d.bracket}, ${BRACKET[d.bracket]}`, by].filter(Boolean).join(' · ')),
+      h('p', {class: 'dim small'}, [d.bracket ? `Bracket ${d.bracket}, ${BRACKET[d.bracket]}` : d.estimate && `Bracket ${d.estimate} by Game Changers count (${d.game_changers.length}), not set in Archidekt`, by].filter(Boolean).join(' · ')),
       h('p', {class: 'small row'}, d.source === 'archidekt' && h('a', {href: 'https://archidekt.com/decks/' + d.source_id, target: '_blank', rel: 'noreferrer', style: 'color:var(--accent)'}, 'Open in Archidekt'),
         d.kind !== 'mine' || d.source === 'text' ? h('button', {class: 'link', onclick: () => ask('Remove ' + d.name + ' from the list?', 'Remove', async () => {
           await api('/decks/' + d.id, 'DELETE'); location.hash = ''; })}, 'Remove') : ''))),

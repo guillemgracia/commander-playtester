@@ -120,7 +120,7 @@ class Runner:
                      "ai": run["ai"], "dck": dck}
 
         spec = json.loads(run["opponents"])
-        pool = self.random_pool(rng, hero, run) if spec["mode"] == "random" else None
+        pool = self.random_pool(rng, spec.get("bracket"), hero, run) if spec["mode"] == "random" else None
         chosen = [self.opponent_seat(i, run) for i in spec["deck_ids"]] if pool is None else None
 
         for idx in range(run["games"]):
@@ -147,24 +147,25 @@ class Runner:
         return {"deck_id": deck["id"], "name": deck["name"], "snapshot": deck["snapshot"],
                 "ai": run["opponent_ai"], "dck": dck}
 
-    def random_pool(self, rng, hero, run):
-        """Up to 12 EDHREC average decks at the tested deck's bracket."""
+    def random_pool(self, rng, bracket, hero, run):
+        """Up to 12 EDHREC average decks at one bracket, never with the tested deck's commander."""
         if not self.popular or time.time() - self.popular[0] > 86400:
             self.popular = (time.time(), dk.edhrec_popular())
-        slugs = list(self.popular[1])
+        own = {dk.edhrec_slug(c["name"]) for c in self.db.cards(run["snapshot"]) if c["commander"]}
+        slugs = [s for s in self.popular[1] if s not in own]
         rng.shuffle(slugs)
         size = 3 if run["games"] == 1 else min(12, max(6, run["games"] // 4))
         pool, last_error = [], None
         for slug in slugs[:size * 3]:
             if len(pool) == size:
                 break
-            source_id = f"{slug}/{hero['bracket'] or 'any'}"
+            source_id = f"{slug}/{bracket or 'any'}"
             row = self.db.one("SELECT id FROM decks WHERE source='edhrec' AND source_id=?", source_id)
             try:
                 if row:
                     deck_id = row["id"]
                 else:
-                    deck_id = self.db.save_deck(dk.edhrec_deck(slug, hero["bracket"]), "edhrec")
+                    deck_id = self.db.save_deck(dk.edhrec_deck(slug, bracket), "edhrec")
                     time.sleep(0.5)
                 pool.append(self.opponent_seat(deck_id, run))
             except dk.DeckError as e:

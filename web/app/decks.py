@@ -96,6 +96,7 @@ def parse_archidekt(data):
             "colors": "".join(COLOR_LETTERS.get(c, "") for c in oracle.get("colorIdentity") or []),
             "layout": oracle.get("layout"),
             "uid": row["card"].get("uid"),
+            "game_changer": bool(oracle.get("gameChanger")),
         })
     return finish({
         "source": "archidekt", "source_id": str(data["id"]), "name": data["name"],
@@ -169,29 +170,29 @@ def edhrec_popular():
 
 
 def edhrec_deck(slug, bracket=None):
-    path = f"{EDHREC}/average-decks/{slug}"
-    if bracket in BRACKET_SLUGS:
-        path += f"/{BRACKET_SLUGS[bracket]}"
-    data = fetch_json(path + ".json", f"EDHREC's average deck for {slug}")
+    level = f"/{BRACKET_SLUGS[bracket]}" if bracket in BRACKET_SLUGS else ""
+    what = f"EDHREC's average deck for {slug}"
+    data = fetch_json(f"{EDHREC}/average-decks/{slug}{level}.json", what)
+    moved = re.match(r"/average-decks/([a-z0-9-]+)", str(data.get("redirect") or ""))
+    if moved:      # partners are filed under one order only
+        slug = moved.group(1)
+        data = fetch_json(f"{EDHREC}/average-decks/{slug}{level}.json", what)
     return parse_edhrec(data, slug, bracket)
 
 
 def parse_edhrec(data, slug, bracket):
     view = data.get("container", {}).get("json_dict", {}).get("card") or {}
-    commanders = view.get("names") or ([view["name"]] if view.get("name") else [])
-    lines = data.get("deck") or []
-    if isinstance(lines, dict):
-        lines = lines.get("cards") or []
-    cards = []
-    for line in lines:
-        qty, card = CARD.match(str(line).strip()).groups()
-        cards.append({"name": card, "qty": int(qty or 1), "commander": card in commanders,
-                      "type": "Other", "colors": "", "layout": None, "uid": None})
-    if not cards or not commanders:
+    deck = data.get("deck")
+    if not isinstance(deck, dict) or not deck.get("commander") or not isinstance(deck.get("cards"), dict):
         raise DeckError(f"EDHREC has no average deck for {slug}")
-    if not any(c["commander"] for c in cards):
-        cards = [{"name": n, "qty": 1, "commander": True, "type": "Other", "colors": "",
-                  "layout": None, "uid": None} for n in commanders] + cards
+    commanders = deck["commander"]
+    colors = "".join(c for c in view.get("color_identity") or [] if c in BASICS)
+
+    def card(name, qty, kind, commander=False):
+        return {"name": name, "qty": qty, "commander": commander, "type": kind if kind in TYPES else "Other",
+                "colors": colors if commander else "", "layout": None, "uid": None}
+    cards = [card(n, 1, "Creature", True) for n in commanders]
+    cards += [card(n, qty, kind) for kind, rows in deck["cards"].items() for n, qty in rows if n not in commanders]
     images = view.get("image_uris") or []
     art = images[0].get("art_crop") if images and isinstance(images[0], dict) else None
     return finish({"source": "edhrec", "source_id": f"{slug}/{bracket or 'any'}",
@@ -224,6 +225,14 @@ def problems(cards):
     if commanders not in (1, 2):
         out.append("The deck has no commander" if not commanders else f"The deck has {commanders} commanders")
     return out
+
+
+def estimate_bracket(cards):
+    """Lowest bracket the Game Changers rule allows. None when the source does not flag them."""
+    if not any("game_changer" in c for c in cards):
+        return None
+    n = sum(c["qty"] for c in cards if c.get("game_changer"))
+    return 2 if n == 0 else 3 if n <= 3 else 4
 
 
 def forge_name(card):

@@ -145,3 +145,20 @@ def test_stats():
          {"status": "failed", "hero": 0, "result": None}]
     s = summarize(g)
     assert (s["games"], s["wins"], s["timed_out"], s["failed"]) == (1, 1, 1, 1)
+
+
+def test_edhrec_shape():
+    data = {"deck": {"commander": ["Boss"], "cards": {"Artifact": [["Sol Ring", 1]], "Basic": [["Island", 98]]}},
+            "container": {"json_dict": {"card": {"color_identity": ["U"]}}}}
+    d = dk.parse_edhrec(data, "boss", 3)
+    assert dk.problems(d["cards"]) == [] and d["cards"][0] == {
+        "name": "Boss", "qty": 1, "commander": True, "type": "Creature", "colors": "U", "layout": None, "uid": None}
+    with pytest.raises(dk.DeckError):
+        dk.parse_edhrec({"deck": None}, "boss", 3)
+
+
+def test_bracket_estimate():
+    def cards(n):
+        return [{"name": str(i), "qty": 1, "game_changer": i < n} for i in range(9)]
+    assert [dk.estimate_bracket(cards(n)) for n in (0, 1, 3, 4)] == [2, 3, 3, 4]
+    assert dk.estimate_bracket([{"name": "x", "qty": 1}]) is None

@@ -84,6 +84,8 @@ def public_deck(d):
     return {**{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket")},
             "commanders": [c["name"] for c in commanders],
             "colors": [x for x in "WUBRG" if x in identity],
+            "estimate": dk.estimate_bracket(cards),
+            "game_changers": [c["name"] for c in cards if c.get("game_changer")],
             "problems": dk.problems(cards),
             "games": s["games"], "win_rate": s["win_rate"]}
 
@@ -195,6 +197,7 @@ class NewRun(BaseModel):
     ai: str = Field(min_length=1, max_length=60)
     opponent_ai: str = Field(min_length=1, max_length=60)
     opponents: list[int] = []       # empty: random EDHREC decks
+    bracket: int | None = Field(None, ge=1, le=5)   # of random opponents
     substitute: bool = False
     seed: int | None = Field(None, ge=1, lt=2**31)
 
@@ -209,7 +212,8 @@ def new_run(body: NewRun):
         raise dk.DeckError("Pick three opponents")
     for i in body.opponents:
         need(db.one("SELECT id FROM decks WHERE id=?", i))
-    spec = {"mode": "decks" if body.opponents else "random", "deck_ids": body.opponents}
+    spec = {"mode": "decks" if body.opponents else "random", "deck_ids": body.opponents,
+            "bracket": None if body.opponents else body.bracket}
     run_id = db.run(
         "INSERT INTO runs(deck_id,snapshot,created,games,ai,opponent_ai,opponents,seed,substitute,status)"
         " VALUES(?,?,?,?,?,?,?,?,?,'preparing')", d["id"], d["snapshot"], time.time(), body.games, body.ai,
