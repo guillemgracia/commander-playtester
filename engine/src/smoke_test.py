@@ -1,4 +1,4 @@
-"""End-to-end check of a running engine: python3 smoke_test.py <baseUrl> <folder of .dck files>"""
+"""End-to-end check of a running engine: python3 smoke_test.py <baseUrl> <folder of .dck files> [ai of the first seat]"""
 import json, sys, time, glob, os, urllib.request, urllib.error
 base, d = sys.argv[1], sys.argv[2]
 op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -19,6 +19,7 @@ decks = [open(p, encoding="utf-8").read() for p in sorted(glob.glob(os.path.join
 print("check ok deck", call("POST", "/check", {"dck": decks[0]}))
 print("check bad card", call("POST", "/check", {"dck": decks[0] + "\n[Main]\n1 Not A Real Card\n1 Fire // Ice\n1 Delver of Secrets"}))
 seats = [{"name": f"Player {i}", "dck": x} for i, x in enumerate(decks)]
+if len(sys.argv) > 3: seats[0]["ai"] = sys.argv[3]
 print("bad request", call("POST", "/games", {"id": "x", "seed": 1, "seats": seats[:3]}))
 print("missing", call("GET", "/games/nope"))
 for gid, seed in (("cancel-me", 5), ("smoke", 6)):

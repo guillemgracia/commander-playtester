@@ -14,7 +14,27 @@ HEAP = os.environ.get("HEAP", "2500m")
 PORT = int(os.environ.get("PORT", "8081"))
 VERSION = os.environ.get("FORGE_VERSION", "2.0.16")
 JAR = f"forge-gui-desktop-{VERSION}-jar-with-dependencies.jar"
-AIS = os.environ.get("AIS", "heuristic,mc").split(",")
+
+
+def load_ais():
+    """Forge's own AIs from ais.json, narrowed and ordered by AIS, then the outside ones from EXTERNAL_AIS."""
+    with open(os.path.join(LAB, "ais.json"), encoding="utf-8") as f:
+        built_in = {a["id"]: a for a in json.load(f)}
+    wanted = [x.strip() for x in os.environ.get("AIS", "heuristic,mc").split(",") if x.strip()]
+    if any(x not in built_in for x in wanted):
+        raise SystemExit(f"AIS may only name {', '.join(built_in)}")
+    ais = {x: built_in[x] for x in wanted}
+    for a in json.loads(os.environ.get("EXTERNAL_AIS") or "[]"):
+        if a["id"] in built_in or not re.match(r"https?://\S+$", a["url"]):
+            raise SystemExit(f"EXTERNAL_AIS: {a['id']!r} needs its own id and an http(s) url")
+        ais[a["id"]] = {"id": a["id"], "brain": "remote:" + a["url"], "label": a.get("label", a["id"]),
+                        "description": a.get("description", "An outside player.")}
+    if not ais:
+        raise SystemExit("no AI is configured")
+    return ais
+
+
+AIS = load_ais()
 CARDS = os.path.join(DATA, "cards.txt")
 MAX_BODY = 4 << 20
 
@@ -90,7 +110,7 @@ class Worker(threading.Thread):
             if os.path.exists(log):
                 os.remove(log)
             decks = [os.path.join(folder(g), f"{i}.dck") for i in range(4)]
-            row = [g["key"], str(spec["seed"]), *decks, *spec["ais"], str(spec["timeout_s"])]
+            row = [g["key"], str(spec["seed"]), *decks, *(AIS[a]["brain"] for a in spec["ais"]), str(spec["timeout_s"])]
             self.proc.stdin.write("\t".join(row) + "\n")
             self.proc.stdin.flush()
             self.wait_for(f"POD {g['key']} ")
@@ -102,8 +122,8 @@ class Worker(threading.Thread):
                 update(g, status="failed", error=(r["error"] or "Forge error").split("\n")[0])
             else:
                 r["id"] = g["id"]
-                for s, name in zip(r["seats"], spec["names"]):
-                    s["name"] = name
+                for s, name, ai in zip(r["seats"], spec["names"], spec["ais"]):
+                    s["name"], s["brain"] = name, ai
                 update(g, status="done", result=r)
         except Exception as e:
             update(g, status="failed", error=repr(e))
@@ -146,10 +166,10 @@ def spec_of(body):
     seats = body["seats"]
     if not isinstance(seats, list) or len(seats) != 4:
         raise ValueError("seats must hold exactly 4 entries")
-    ais = [s.get("ai") or AIS[0] for s in seats]
+    ais = [s.get("ai") or next(iter(AIS)) for s in seats]
     for a in ais:
         if a not in AIS:
-            raise ValueError(f"unknown ai {a!r}; choose from {AIS}")
+            raise ValueError(f"unknown ai {a!r}; choose from {list(AIS)}")
     for s in seats:
         if "[commander]" not in s["dck"].lower():
             raise ValueError("every deck needs a [Commander] section")
@@ -190,7 +210,9 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 busy = sum(w.current is not None for w in workers)
             return self.reply(200 if ready.is_set() else 503,
-                              {"ok": ready.is_set(), "forge_version": VERSION, "ais": AIS, "workers": WORKERS, "busy": busy})
+                              {"ok": ready.is_set(), "forge_version": VERSION, "ais": list(AIS),
+                               "ai_details": [{k: a[k] for k in ("id", "label", "description")} for a in AIS.values()],
+                               "workers": WORKERS, "busy": busy})
         gid, want_log = self.game_path()
         with lock:
             g = dict(games[gid]) if gid in games else None
@@ -246,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def readable(path, names):
-    skip = {"META", "SEAT", "SNAP", "PHASE", "MANA"}
+    skip = {"META", "SEAT", "SNAP", "REMOTE", "PHASE", "MANA"}
     out = []
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f.read().split("\n"):

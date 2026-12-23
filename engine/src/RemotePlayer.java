@@ -1,0 +1,344 @@
+import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import forge.LobbyPlayer;
+import forge.ai.*;
+import forge.card.mana.ManaCost;
+import forge.game.*;
+import forge.game.card.*;
+import forge.game.combat.*;
+import forge.game.player.*;
+import forge.game.spellability.*;
+import forge.game.zone.ZoneType;
+import java.net.URI;
+import java.net.http.*;
+import java.time.Duration;
+import java.util.*;
+
+/**
+ * A seat whose main decisions are made by an outside program over HTTP; see "External AIs" in the README.
+ * The program chooses what to play, attacks, blocks and mulligans. Forge's rule-based AI settles the rest
+ * (targets, modes, payment, triggers) and steps in whenever the program fails or gives an unusable answer.
+ */
+final class RemotePlayer extends LobbyPlayerAi {
+    private static final Gson GSON = new Gson();
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    private static final Duration ANSWER_TIME = Duration.ofSeconds(Integer.getInteger("remote.timeout", 60));
+    /** Stops an endless loop of free activations: after this many plays in one turn the seat passes. */
+    private static final int MAX_PLAYS_PER_TURN = 40;
+    private static final int MAX_CONSECUTIVE_FAILURES = 5;
+
+    private final URI url;
+    private final String gameId;
+    int asked, fellBack;
+    private int failures;
+    String lastProblem = "";
+
+    RemotePlayer(String name, String url, String gameId) {
+        super(name, null);
+        this.url = URI.create(url);
+        this.gameId = gameId;
+    }
+
+    @Override
+    public Player createIngamePlayer(Game game, int id) {
+        Player p = new Player(getName(), game, id);
+        p.setFirstController(new Controller(game, p, this));
+        return p;
+    }
+
+    /** Sends one question; null means the caller must fall back to Forge. */
+    private JsonObject ask(String decision, Player me, Map<String, Object> extra) {
+        asked++;
+        if (failures >= MAX_CONSECUTIVE_FAILURES) { fellBack++; return null; } // it is down: do not wait for it again
+        Map<String, Object> q = new LinkedHashMap<>();
+        q.put("decision", decision);
+        q.put("game", gameId);
+        q.put("seat", me.getName());
+        q.put("state", state(me));
+        q.putAll(extra);
+        try {
+            HttpRequest r = HttpRequest.newBuilder(url).timeout(ANSWER_TIME).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(q))).build();
+            HttpResponse<String> a = HTTP.send(r, HttpResponse.BodyHandlers.ofString());
+            if (a.statusCode() != 200) { throw new IllegalStateException("HTTP " + a.statusCode()); }
+            JsonObject o = GSON.fromJson(a.body(), JsonObject.class);
+            if (o == null) { throw new IllegalStateException("empty answer"); }
+            failures = 0;
+            return o;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception e) {
+            failures++;
+            return refuse(e.toString());
+        }
+    }
+
+    private JsonObject refuse(String why) {
+        fellBack++;
+        lastProblem = why;
+        return null;
+    }
+
+    // ---- what the program sees: only information this seat is allowed to have
+
+    private static Map<String, Object> state(Player me) {
+        Game g = me.getGame();
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("turn", g.getPhaseHandler().getTurn());
+        s.put("phase", String.valueOf(g.getPhaseHandler().getPhase()));
+        s.put("active", String.valueOf(g.getPhaseHandler().getPlayerTurn()));
+        List<Object> stack = new ArrayList<>();
+        for (SpellAbilityStackInstance i : g.getStack()) { stack.add(i.getStackDescription()); }
+        s.put("stack", stack);
+        List<Object> hand = new ArrayList<>();
+        for (Card c : me.getCardsIn(ZoneType.Hand)) { hand.add(card(c, me)); }
+        s.put("hand", hand);
+        List<Object> players = new ArrayList<>();
+        for (Player p : g.getPlayers()) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("name", p.getName());
+            o.put("life", p.getLife());
+            o.put("hand_size", p.getCardsIn(ZoneType.Hand).size());
+            o.put("library_size", p.getCardsIn(ZoneType.Library).size());
+            Map<String, Integer> dmg = new LinkedHashMap<>();
+            for (Map.Entry<Card, Integer> e : p.getCommanderDamage()) { dmg.put(e.getKey().getName(), e.getValue()); }
+            o.put("commander_damage_taken", dmg);
+            for (ZoneType z : List.of(ZoneType.Battlefield, ZoneType.Graveyard, ZoneType.Command)) {
+                List<Object> cards = new ArrayList<>();
+                for (Card c : p.getCardsIn(z)) {
+                    if (z != ZoneType.Command || !c.isImmutable()) { cards.add(card(c, me)); }
+                }
+                o.put(z.name().toLowerCase(), cards);
+            }
+            players.add(o);
+        }
+        s.put("players", players);
+        return s;
+    }
+
+    private static Map<String, Object> card(Card c, Player viewer) {
+        Map<String, Object> o = new LinkedHashMap<>();
+        o.put("id", c.getId());
+        if (c.isFaceDown() && c.getController() != viewer) {
+            o.put("name", "Face-down card");
+        } else {
+            o.put("name", c.getName());
+            o.put("type", c.getType().toString());
+            ManaCost cost = c.getManaCost();
+            if (cost != null && !cost.isNoCost()) { o.put("cost", cost.toString()); }
+        }
+        if (c.isCreature()) { o.put("power", c.getNetPower()); o.put("toughness", c.getNetToughness()); }
+        if (c.isInPlay()) { o.put("tapped", c.isTapped()); if (c.isSick()) { o.put("summoning_sick", true); } }
+        return o;
+    }
+
+    private static Map<String, Object> entity(GameEntity e) {
+        Map<String, Object> o = new LinkedHashMap<>();
+        o.put("id", key(e));
+        o.put("name", e.getName());
+        if (e instanceof Card c) { o.put("controller", c.getController().getName()); }
+        return o;
+    }
+
+    /** Players and cards have separate id ranges, so a defender's id says which it is. */
+    private static String key(GameEntity e) { return (e instanceof Player ? "player:" : "card:") + e.getId(); }
+
+    // ---- the decisions
+
+    private static final class Controller extends PlayerControllerAi {
+        private final RemotePlayer remote;
+        private int turn = -1, plays;
+
+        Controller(Game game, Player p, RemotePlayer remote) {
+            super(game, p, remote);
+            this.remote = remote;
+        }
+
+        @Override
+        public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
+            JsonObject a = remote.ask("mulligan", player, Map.of("cards_to_bottom", cardsToReturn, "going_first", firstPlayer == player));
+            if (a != null) {
+                try {
+                    return a.get("keep").getAsBoolean();
+                } catch (RuntimeException e) { remote.refuse("mulligan: " + e); }
+            }
+            return super.mulliganKeepHand(firstPlayer, cardsToReturn);
+        }
+
+        @Override
+        public List<SpellAbility> chooseSpellAbilityToPlay() {
+            Game g = player.getGame();
+            int now = g.getPhaseHandler().getTurn();
+            if (now != turn) { turn = now; plays = 0; }
+            if (plays >= MAX_PLAYS_PER_TURN) { return null; }
+            List<Map<String, Object>> options = new ArrayList<>();
+            List<SpellAbility> legal = options(g, options);
+            if (legal.isEmpty()) { return null; }
+            JsonObject a = remote.ask("play", player, Map.of("options", options));
+            if (a != null) {
+                try {
+                    int i = a.get("choice").getAsInt();
+                    if (i == 0) { return null; }
+                    plays++;
+                    return new ArrayList<>(List.of(legal.get(i - 1)));
+                } catch (RuntimeException e) { remote.refuse("play: " + e); }
+            }
+            List<SpellAbility> forge = super.chooseSpellAbilityToPlay();
+            if (forge != null) { plays++; }
+            return forge;
+        }
+
+        /** Option 0 is passing. A play that needs targets is offered only when Forge's AI found targets for it. */
+        private List<SpellAbility> options(Game g, List<Map<String, Object>> out) {
+            out.add(Map.of("id", 0, "text", "Pass"));
+            List<SpellAbility> legal = new ArrayList<>();
+            List<SpellAbility> all = new ArrayList<>();
+            CardCollection lands = ComputerUtilAbility.getAvailableLandsToPlay(g, player);
+            if (lands != null) {
+                for (Card land : lands) {
+                    for (SpellAbility sa : land.getAllPossibleAbilities(player, true)) {
+                        if (sa.isLandAbility()) { all.add(sa); }
+                    }
+                }
+            }
+            for (SpellAbility sa : ComputerUtilAbility.getSpellAbilities(ComputerUtilAbility.getAvailableCards(g, player), player)) {
+                if (!sa.isLandAbility() && !sa.isManaAbility()) { all.add(sa); }
+            }
+            for (SpellAbility sa : all) {
+                boolean advised;
+                try {
+                    sa.setActivatingPlayer(player);
+                    if (sa.isLandAbility()) {
+                        if (!sa.canPlay()) { continue; }
+                        advised = true;
+                    } else {
+                        Boolean verdict = playable(sa);
+                        if (verdict == null) { continue; }
+                        advised = verdict;
+                    }
+                } catch (RuntimeException e) {
+                    continue; // Forge cannot judge this one: leave it out
+                }
+                legal.add(sa);
+                Map<String, Object> o = new LinkedHashMap<>();
+                o.put("id", legal.size());
+                o.put("card", sa.getHostCard().getName());
+                o.put("card_id", sa.getHostCard().getId());
+                o.put("kind", sa.isLandAbility() ? "land" : sa.isSpell() ? "spell" : "ability");
+                o.put("text", sa.isLandAbility() ? "Play " + sa.getHostCard().getName() : sa.toString());
+                if (sa.usesTargeting() && sa.getTargets() != null) {
+                    List<String> targets = new ArrayList<>();
+                    for (GameObject t : sa.getTargets()) { targets.add(String.valueOf(t)); }
+                    o.put("targets", targets);
+                }
+                o.put("forge_would_play", advised);
+                out.add(o);
+            }
+            return legal;
+        }
+
+        /** null: cannot be offered. Otherwise whether Forge's AI would play it; its check also picks the targets. */
+        private Boolean playable(SpellAbility sa) {
+            Card host = sa.getHostCard();
+            try {
+                if (sa instanceof Spell sp) {
+                    Card face = sp.canPlayFromHost();
+                    if (face == null) { return null; }
+                    if (face != host) { sa.setHostCard(face); }
+                    face.setCastSA(sa);
+                } else if (!sa.canPlay()) {
+                    return null;
+                }
+                boolean advised = getAi().canPlaySa(sa) == AiPlayDecision.WillPlay;
+                if (!advised) {
+                    for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
+                        if (s.usesTargeting()) { return null; }
+                    }
+                    if (sa.getPayCosts() != null && sa.getPayCosts().hasXInAnyCostPart()) { return null; }
+                }
+                return ComputerUtilCost.canPayCost(sa, player, false) ? advised : null;
+            } finally {
+                if (sa.getHostCard() != host) { sa.setHostCard(host); }
+                if (sa.isSpell()) { host.setCastSA(null); }
+            }
+        }
+
+        @Override
+        public void declareAttackers(Player attacker, Combat combat) {
+            List<Object> can = new ArrayList<>(), whom = new ArrayList<>();
+            Map<String, Card> mine = new HashMap<>();
+            Map<String, GameEntity> targets = new HashMap<>();
+            for (GameEntity e : combat.getDefenders()) { targets.put(key(e), e); whom.add(entity(e)); }
+            for (Card c : CombatUtil.getPossibleAttackers(attacker)) {
+                List<String> legal = new ArrayList<>();
+                for (GameEntity e : combat.getDefenders()) { if (CombatUtil.canAttack(c, e)) { legal.add(key(e)); } }
+                if (legal.isEmpty()) { continue; }
+                Map<String, Object> o = card(c, player);
+                o.put("can_attack", legal);
+                mine.put(String.valueOf(c.getId()), c);
+                can.add(o);
+            }
+            if (mine.isEmpty()) { return; }
+            JsonObject a = remote.ask("attack", player, Map.of("attackers", can, "defenders", whom));
+            if (a != null) {
+                try {
+                    for (Map.Entry<String, JsonElement> e : a.getAsJsonObject("attacks").entrySet()) {
+                        Card c = Objects.requireNonNull(mine.get(e.getKey()), "unknown attacker " + e.getKey());
+                        GameEntity d = Objects.requireNonNull(targets.get(e.getValue().getAsString()), "unknown defender " + e.getValue());
+                        if (!CombatUtil.canAttack(c, d)) { throw new IllegalArgumentException(c + " cannot attack " + d); }
+                        combat.addAttacker(c, d);
+                    }
+                    if (CombatUtil.validateAttackers(combat)) { return; }
+                    throw new IllegalArgumentException("illegal set of attackers");
+                } catch (RuntimeException e) {
+                    remote.refuse("attack: " + e);
+                    for (Card c : new ArrayList<>(combat.getAttackers())) { combat.removeFromCombat(c); }
+                }
+            }
+            super.declareAttackers(attacker, combat);
+        }
+
+        @Override
+        public void declareBlockers(Player defender, Combat combat) {
+            List<Object> can = new ArrayList<>(), coming = new ArrayList<>();
+            Map<String, Card> mine = new HashMap<>(), theirs = new HashMap<>();
+            for (Card c : combat.getAttackers()) {
+                if (combat.getDefenderPlayerByAttacker(c) != defender) { continue; }
+                theirs.put(String.valueOf(c.getId()), c);
+                Map<String, Object> o = card(c, player);
+                o.put("attacking", key(combat.getDefenderByAttacker(c)));
+                coming.add(o);
+            }
+            for (Card c : defender.getCreaturesInPlay()) {
+                List<String> legal = new ArrayList<>();
+                for (Card x : theirs.values()) { if (CombatUtil.canBlock(x, c, combat)) { legal.add(String.valueOf(x.getId())); } }
+                if (legal.isEmpty()) { continue; }
+                Map<String, Object> o = card(c, player);
+                o.put("can_block", legal);
+                mine.put(String.valueOf(c.getId()), c);
+                can.add(o);
+            }
+            if (mine.isEmpty()) { return; }
+            JsonObject a = remote.ask("block", player, Map.of("attackers", coming, "blockers", can));
+            if (a != null) {
+                try {
+                    for (Map.Entry<String, JsonElement> e : a.getAsJsonObject("blocks").entrySet()) {
+                        Card c = Objects.requireNonNull(mine.get(e.getKey()), "unknown blocker " + e.getKey());
+                        Card x = Objects.requireNonNull(theirs.get(e.getValue().getAsString()), "unknown attacker " + e.getValue());
+                        if (!CombatUtil.canBlock(x, c, combat)) { throw new IllegalArgumentException(c + " cannot block " + x); }
+                        combat.addBlocker(x, c);
+                    }
+                    String problem = CombatUtil.validateBlocks(combat, defender);
+                    if (problem == null) { return; }
+                    throw new IllegalArgumentException(problem);
+                } catch (RuntimeException e) {
+                    remote.refuse("block: " + e);
+                    for (Card c : mine.values()) { combat.undoBlockingAssignment(c); }
+                }
+            }
+            super.declareBlockers(defender, combat);
+        }
+    }
+}

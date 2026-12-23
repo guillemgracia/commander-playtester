@@ -34,6 +34,8 @@ def parse_rows(rows):
                            "commander_casts": 0, "spells_cast": 0, "own_turns": 0, "eliminated_turn": None,
                            "eliminated_reason": None, "lands_by_turn_5": None, "mana_screw": None,
                            "mana_flood": None, "final_life": None, "final_hand": None}
+        elif r[0] == "REMOTE":   # an outside player: how often it was asked, and how often Forge had to step in
+            seats[r[1]].update(ai_decisions=int(r[2]), ai_fallbacks=int(r[3]), ai_problem=r[4] or None)
     owner = {}                       # game turn -> seat whose turn it is
     own = {n: 0 for n in seats}
     casts = {}

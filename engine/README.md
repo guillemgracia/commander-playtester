@@ -9,19 +9,43 @@ Plays 4-player Commander games headless with [Forge](https://github.com/Card-For
 | `src/engine.py` | HTTP service, game queue and worker pool; unfinished games restart after a reboot |
 | `src/make_pods.py`, `src/run_shard.sh` | Batch runs outside the container, used for the bake-off |
 | `src/smoke_test.py` | End-to-end check: `python3 src/smoke_test.py http://host:8081 <folder with .dck files>` |
+| `src/RemotePlayer.java` | Lets a program outside Forge play a seat |
+| `src/example_player.py` | A small outside player to copy |
+| `ais.json` | Forge's own AIs that the engine can offer, with their labels |
 | `profiles/` | Forge's AI profiles, plus `Heuristic` (Default with the Monte Carlo layer off) |
 
-Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker, default `2500m`), `AIS` (offered AIs, the first is the default), `DATA_DIR` (`/data`, mount a volume).
+Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker, default `2500m`), `AIS` (which entries of `ais.json` to offer, the first is the default), `EXTERNAL_AIS` (see below), `DATA_DIR` (`/data`, mount a volume).
 
 ## API
 
-- `GET /health`: `ok`, `forge_version`, `ais`, `workers`, `busy`. Returns 503 until Forge has loaded.
+- `GET /health`: `ok`, `forge_version`, `ais`, `ai_details` (`id`, `label`, `description`), `workers`, `busy`. Returns 503 until Forge has loaded.
 - `POST /check` `{"dck"}`: `{"unsupported": [...]}`, the cards Forge lacks.
 - `POST /games` `{"id", "seed", "timeout_s", "seats": [{"name", "dck", "ai"} x4]}`: 202. Repeating an id starts nothing new.
 - `GET /games/{id}`: `status` (`queued`, `running`, `done`, `failed`), `error`, `result`.
 - `GET /games/{id}/log`: readable game log. `DELETE /games/{id}`: cancels and forgets the game.
 
 A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` true. Leave those out of win rates. `turns` counts every player's turn; `commander_cast_turn` and `lands_by_turn_5` use the seat's own turns; `eliminated_turn` uses the game's turn count. `mulligans` includes the free first one.
+
+## External AIs
+
+Any program can play a seat, in any language. Run it where the engine can reach it and list it in `EXTERNAL_AIS`:
+
+```json
+[{"id": "my-ai", "label": "My AI", "description": "What it does.", "url": "http://my-ai:9000/"}]
+```
+
+The engine POSTs one JSON question per decision and waits up to 60 seconds. Every question has `decision`, `game`, `seat` and `state` (life, hand sizes, battlefields, graveyards, stack, and only this seat's own hand).
+
+| `decision` | Also sent | Answer |
+|---|---|---|
+| `mulligan` | `cards_to_bottom`, `going_first` | `{"keep": true}` |
+| `play` | `options`: 0 is passing | `{"choice": 0}` |
+| `attack` | `attackers` with their `can_attack`, `defenders` | `{"attacks": {"<attacker id>": "<defender id>"}}` |
+| `block` | `attackers`, `blockers` with their `can_block` | `{"blocks": {"<blocker id>": "<attacker id>"}}` |
+
+Forge settles targets, modes, payments and triggers, and offers a play that needs targets only when it found some. If an answer is late, broken or illegal, Forge makes that decision. Each result reports `ai_decisions`, `ai_fallbacks` and `ai_problem` for the seat: with many fallbacks you are measuring Forge, not your AI.
+
+## Replays and licence
 
 Look-ahead AIs think against the clock, so their games do not replay exactly from a seed.
 

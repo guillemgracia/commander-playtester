@@ -2,3 +2,4 @@
 !src/*.java
 !src/*.py
 !profiles
+!ais.json

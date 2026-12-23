@@ -30,7 +30,8 @@ import java.util.zip.GZIPOutputStream;
  * Finished pods are skipped, so a run can resume. cardNamesFile receives every card name Forge supports.
  *
  * Brains: heuristic (Forge's rule-based AI), mc (Flat Monte Carlo, Default profile), mc:<Profile>,
- *         sim (full simulation AI), hybrid (hybrid simulation AI), profile:<Profile> (rule-based, that profile).
+ *         sim (full simulation AI), hybrid (hybrid simulation AI), profile:<Profile> (rule-based, that profile),
+ *         remote:<url> (an outside program decides, see RemotePlayer).
  * Output per pod: <podId>.log.gz, one "TYPE<TAB>message" line per event, first line META.
  */
 public class PodRunner {
@@ -78,9 +79,14 @@ public class PodRunner {
         Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE);
     }
 
-    static LobbyPlayer brain(String name, String brain) {
+    static LobbyPlayer brain(String name, String brain, String pod) {
         Set<AIOption> opts = null;
         String profile;
+        if (brain.startsWith("remote:")) {
+            RemotePlayer r = new RemotePlayer(name, brain.substring("remote:".length()), pod);
+            r.setAiProfile("Heuristic");
+            return r;
+        }
         if (brain.equals("heuristic")) { profile = "Heuristic"; }
         else if (brain.equals("mc")) { profile = "Default"; }
         else if (brain.startsWith("mc:") || brain.startsWith("profile:")) { profile = brain.substring(brain.indexOf(':') + 1); }
@@ -106,7 +112,7 @@ public class PodRunner {
             Deck deck = DeckSerializer.fromFile(new File(f[2 + i]));
             if (deck == null) { throw new IOException("Cannot load deck " + f[2 + i]); }
             RegisteredPlayer rp = RegisteredPlayer.forCommander(deck);
-            rp.setPlayer(brain("Seat" + (i + 1), f[6 + i]));
+            rp.setPlayer(brain("Seat" + (i + 1), f[6 + i], f[0]));
             mc |= f[6 + i].startsWith("mc");
             players.add(rp);
             StringBuilder cmd = new StringBuilder();
@@ -149,6 +155,11 @@ public class PodRunner {
         GameOutcome o = game.getOutcome();
         if (status.equals("ok") && o != null && !o.isDraw() && o.getWinningLobbyPlayer() != null) { winner = o.getWinningLobbyPlayer().getName(); }
         for (String s : snaps) { body.append(s); }
+        for (RegisteredPlayer rp : players) {
+            if (rp.getPlayer() instanceof RemotePlayer r) {
+                row(body, "REMOTE", r.getName(), String.valueOf(r.asked), String.valueOf(r.fellBack), r.lastProblem);
+            }
+        }
         List<GameLogEntry> log = new ArrayList<>(game.getGameLog().getLogEntries(null));
         Collections.reverse(log);
         for (GameLogEntry l : log) { row(body, l.type().name(), l.message()); }
