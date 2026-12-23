@@ -29,6 +29,8 @@ A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` tru
 
 ## Recording choices
 
+The service keeps every choice of every game in `/data/records/`, about 40 KB per game, as training data. Deleting a game keeps its record. Set `RECORD=0` to turn this off.
+
 `RECORD=1 src/run_shard.sh pods.tsv out` also writes `<pod>.jsonl.gz` with every choice of every seat, as described in [docs/decision-format.md](docs/decision-format.md). Recorded games can differ slightly from unrecorded ones with the same seed.
 
 ## External AIs

@@ -36,6 +36,7 @@ def load_ais():
 
 AIS = load_ais()
 CARDS = os.path.join(DATA, "cards.txt")
+RECORD = os.environ.get("RECORD", "1") not in ("", "0", "false")   # keep every choice as training data
 MAX_BODY = 4 << 20
 
 games, lock, jobs = {}, threading.Lock(), queue.Queue()
@@ -72,6 +73,7 @@ class Worker(threading.Thread):
 
     def start_runner(self):
         cmd = ["java", f"-Xmx{HEAP}", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-Djava.awt.headless=true",
+               f"-Drecord={str(RECORD).lower()}",
                "-cp", f"{LAB}/build:{JAR}", "PodRunner", "-", os.path.join(DATA, "logs"), f"{LAB}/profiles", "900"]
         if self.n == 0:
             cmd.append(CARDS)
@@ -117,6 +119,8 @@ class Worker(threading.Thread):
             if not os.path.exists(log):
                 update(g, status="failed", error="The Forge process stopped before the game finished.")
                 return
+            if RECORD and os.path.exists(os.path.join(DATA, "logs", g["key"] + ".jsonl.gz")):
+                os.replace(os.path.join(DATA, "logs", g["key"] + ".jsonl.gz"), os.path.join(DATA, "records", g["key"] + ".jsonl.gz"))
             r = parse_log.parse(log)
             if r["status"] == "error":
                 update(g, status="failed", error=(r["error"] or "Forge error").split("\n")[0])
@@ -295,7 +299,7 @@ def restore():
 
 
 if __name__ == "__main__":
-    for d in ("games", "logs"):
+    for d in ("games", "logs", "records"):
         os.makedirs(os.path.join(DATA, d), exist_ok=True)
     restore()
     for w in workers:
