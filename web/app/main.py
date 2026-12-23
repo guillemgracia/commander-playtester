@@ -1,0 +1,258 @@
+import base64
+import json
+import logging
+import os
+import random
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import decks as dk
+from .db import DB
+from .runner import Engine, Runner
+from .stats import summarize
+from .sync import Sync
+
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+db = DB(os.environ.get("DB_PATH", "/data/playtester.db"))
+if os.environ.get("ARCHIDEKT_USER") and not db.get_setting("username"):
+    db.set_setting("username", os.environ["ARCHIDEKT_USER"].strip())
+engine = Engine(os.environ.get("ENGINE_URL", "http://engine:8081"))
+runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S", "1800")))
+sync = Sync(db, int(os.environ.get("SYNC_HOUR", "4")))
+PASSWORD = os.environ.get("APP_PASSWORD", "")
+STATIC = Path(__file__).parent.parent / "static"
+
+
+@asynccontextmanager
+async def lifespan(_):
+    runner.start()
+    sync.start()
+    yield
+
+
+app = FastAPI(title="Commander playtester", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def password(request: Request, call_next):
+    if PASSWORD and request.url.path != "/healthz":
+        given = ""
+        kind, _, value = request.headers.get("authorization", "").partition(" ")
+        if kind.lower() == "bearer":
+            given = value
+        elif kind.lower() == "basic":
+            try:
+                given = base64.b64decode(value).decode().partition(":")[2]
+            except ValueError:
+                pass
+        if not secrets.compare_digest(given.encode(), PASSWORD.encode()):
+            return Response("Password needed", 401, {"WWW-Authenticate": 'Basic realm="Commander playtester"'})
+    return await call_next(request)
+
+
+@app.exception_handler(dk.DeckError)
+async def deck_error(_, exc):
+    return Response(json.dumps({"detail": str(exc)}), 400, media_type="application/json")
+
+
+def need(row):
+    if not row:
+        raise HTTPException(404, "Not found")
+    return row
+
+
+def games_of(deck_id, snapshot=None):
+    sql = ("SELECT g.status, g.hero, g.result, r.snapshot FROM games g JOIN runs r ON r.id=g.run_id"
+           " WHERE r.deck_id=? AND g.status IN('done','failed')")
+    return db.all(sql + " AND r.snapshot=?", deck_id, snapshot) if snapshot else db.all(sql, deck_id)
+
+
+def public_deck(d):
+    cards = db.cards(d["snapshot"])
+    commanders = [c for c in cards if c["commander"]]
+    identity = {x for c in commanders for x in c["colors"]}
+    s = summarize(games_of(d["id"], d["snapshot"]))
+    return {**{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket")},
+            "commanders": [c["name"] for c in commanders],
+            "colors": [x for x in "WUBRG" if x in identity],
+            "problems": dk.problems(cards),
+            "games": s["games"], "win_rate": s["win_rate"]}
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
+@app.get("/api/status")
+def status():
+    return {"username": db.get_setting("username"), "sync": sync.state, "engine": engine.health()}
+
+
+class Settings(BaseModel):
+    username: str = Field(min_length=1, max_length=80)
+
+
+@app.put("/api/settings")
+def settings(body: Settings):
+    db.set_setting("username", body.username.strip())
+    sync.trigger()
+    return {"ok": True}
+
+
+@app.post("/api/sync", status_code=202)
+def sync_now():
+    if not db.get_setting("username"):
+        raise HTTPException(400, "Set your Archidekt username first")
+    sync.trigger()
+    return {"ok": True}
+
+
+@app.get("/api/decks")
+def list_decks():
+    return [public_deck(d) for d in db.all("SELECT * FROM decks WHERE archived=0 ORDER BY name COLLATE NOCASE")]
+
+
+class Import(BaseModel):
+    link: str = ""
+    text: str = Field("", max_length=50_000)
+    name: str = Field("", max_length=120)
+    commander: str = Field("", max_length=200)
+    edhrec: str = Field("", max_length=200)
+    bracket: int | None = Field(None, ge=1, le=5)
+    mine: bool = False
+
+
+@app.post("/api/decks")
+def import_deck(body: Import):
+    kind = "mine" if body.mine else "other"
+    if body.link.strip():
+        deck_id = dk.archidekt_id(body.link)
+        if not deck_id:
+            raise dk.DeckError("That is not an Archidekt deck link")
+        deck = dk.archidekt_deck(deck_id)
+        if (deck["owner"] or "").lower() == (db.get_setting("username") or "").lower():
+            kind = "mine"
+        if kind == "mine":
+            db.set_setting("linked", sorted({*db.get_setting("linked", []), deck["source_id"]}))
+    elif body.edhrec.strip():
+        deck = dk.edhrec_deck(dk.edhrec_slug(body.edhrec), body.bracket)
+        kind = "edhrec"
+    else:
+        if not body.name.strip():
+            raise dk.DeckError("Give the deck a name")
+        deck = dk.parse_text(body.text, body.name.strip(), body.commander)
+        deck["bracket"] = body.bracket
+    return {"id": db.save_deck(deck, kind)}
+
+
+@app.get("/api/decks/{deck_id}")
+def get_deck(deck_id: int):
+    d = need(db.one("SELECT * FROM decks WHERE id=?", deck_id))
+    versions = []
+    for v in db.all("SELECT * FROM deck_versions WHERE deck_id=? ORDER BY created DESC", deck_id):
+        s = summarize(games_of(deck_id, v["hash"]))
+        if s["games"] or v["hash"] == d["snapshot"]:
+            versions.append({"hash": v["hash"], "created": v["created"], "current": v["hash"] == d["snapshot"],
+                             **{k: s[k] for k in ("games", "wins", "win_rate", "interval")}})
+    return {**public_deck(d), "cards": db.cards(d["snapshot"]), "versions": versions,
+            "stats": summarize(games_of(deck_id, d["snapshot"])),
+            "runs": [public_run(r) for r in db.all("SELECT * FROM runs WHERE deck_id=? ORDER BY id DESC", deck_id)]}
+
+
+@app.delete("/api/decks/{deck_id}")
+def delete_deck(deck_id: int):
+    d = need(db.one("SELECT * FROM decks WHERE id=?", deck_id))
+    for r in db.all("SELECT id FROM runs WHERE deck_id=? AND status IN('preparing','running')", deck_id):
+        runner.stop(r["id"])
+    if d["source"] == "archidekt":
+        db.set_setting("linked", [i for i in db.get_setting("linked", []) if i != d["source_id"]])
+    db.run("UPDATE decks SET archived=1 WHERE id=?", deck_id)
+    return {"ok": True}
+
+
+def public_run(r):
+    counts = {c["status"]: c["n"] for c in
+              db.all("SELECT status, COUNT(*) n FROM games WHERE run_id=? GROUP BY status", r["id"])}
+    s = summarize(db.all("SELECT status, hero, result FROM games WHERE run_id=?", r["id"]))
+    return {**{k: r[k] for k in ("id", "deck_id", "created", "games", "ai", "opponent_ai", "status", "note", "seed")},
+            "opponents": json.loads(r["opponents"]), "finished": counts.get("done", 0) + counts.get("failed", 0),
+            "failed": counts.get("failed", 0), "wins": s["wins"], "win_rate": s["win_rate"]}
+
+
+class NewRun(BaseModel):
+    deck_id: int
+    games: int = Field(20, ge=1, le=1000)
+    ai: str = Field(min_length=1, max_length=60)
+    opponent_ai: str = Field(min_length=1, max_length=60)
+    opponents: list[int] = []       # empty: random EDHREC decks
+    substitute: bool = False
+    seed: int | None = Field(None, ge=1, lt=2**31)
+
+
+@app.post("/api/runs", status_code=201)
+def new_run(body: NewRun):
+    d = need(db.one("SELECT * FROM decks WHERE id=?", body.deck_id))
+    bad = dk.problems(db.cards(d["snapshot"]))
+    if bad:
+        raise dk.DeckError(bad[0])
+    if len(body.opponents) not in (0, 3):
+        raise dk.DeckError("Pick three opponents")
+    for i in body.opponents:
+        need(db.one("SELECT id FROM decks WHERE id=?", i))
+    spec = {"mode": "decks" if body.opponents else "random", "deck_ids": body.opponents}
+    run_id = db.run(
+        "INSERT INTO runs(deck_id,snapshot,created,games,ai,opponent_ai,opponents,seed,substitute,status)"
+        " VALUES(?,?,?,?,?,?,?,?,?,'preparing')", d["id"], d["snapshot"], time.time(), body.games, body.ai,
+        body.opponent_ai, json.dumps(spec), body.seed or random.randrange(1, 2**31), int(body.substitute))
+    runner.wake.set()
+    return {"id": run_id}
+
+
+@app.get("/api/runs/{run_id}")
+def get_run(run_id: int):
+    r = need(db.one("SELECT * FROM runs WHERE id=?", run_id))
+    games = []
+    for g in db.all("SELECT id,idx,seed,hero,seats,status,result,error,log IS NOT NULL has_log FROM games"
+                    " WHERE run_id=? ORDER BY idx", run_id):
+        g["seats"] = [{"name": s["name"], "ai": s["ai"]} for s in json.loads(g["seats"])]
+        g["result"] = json.loads(g["result"]) if g["result"] else None
+        games.append(g)
+    return {**public_run(r), "game_list": games}
+
+
+@app.post("/api/runs/{run_id}/stop")
+def stop_run(run_id: int):
+    need(db.one("SELECT id FROM runs WHERE id=?", run_id))
+    runner.stop(run_id)
+    return {"ok": True}
+
+
+@app.delete("/api/runs/{run_id}")
+def delete_run(run_id: int):
+    need(db.one("SELECT id FROM runs WHERE id=?", run_id))
+    runner.stop(run_id)
+    db.run("DELETE FROM runs WHERE id=?", run_id)
+    return {"ok": True}
+
+
+@app.get("/api/games/{game_id}/log", response_class=PlainTextResponse)
+def game_log(game_id: int):
+    return need(db.one("SELECT log FROM games WHERE id=?", game_id))["log"] or "No log was kept for this game."
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")

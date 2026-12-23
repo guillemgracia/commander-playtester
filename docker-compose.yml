@@ -1,0 +1,22 @@
+# Paste this into a Portainer stack, or point a Portainer stack at this repository.
+name: commander-playtester
+services:
+  web:
+    image: ghcr.io/guillemgracia/commander-playtester-web:latest
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      TZ: ${TZ:-Europe/Madrid}
+      ARCHIDEKT_USER: ${ARCHIDEKT_USER:-guillemgraciasola}
+      APP_PASSWORD: ${APP_PASSWORD:-}        # empty: no password
+      ENGINE_URL: http://engine:8081
+    volumes:
+      - data:/data
+  engine:
+    image: ghcr.io/guillemgracia/commander-playtester-engine:latest
+    restart: unless-stopped
+    environment:
+      WORKERS: ${WORKERS:-2}                 # games at the same time, about 2.5 GB of RAM each
+volumes:
+  data:

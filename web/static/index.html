@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Commander playtester</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<aside id="side">
+  <header>
+    <h1>Your decks</h1>
+    <button id="sync" class="quiet">Sync</button>
+  </header>
+  <p id="syncnote" role="status"></p>
+  <input id="filter" type="search" placeholder="Find a deck" aria-label="Find a deck">
+  <nav id="decks" aria-label="Decks"></nav>
+  <footer>
+    <button id="add">Add a deck</button>
+    <span id="engine" role="status"></span>
+  </footer>
+</aside>
+<main id="main" tabindex="-1"></main>
+<dialog id="dialog"></dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>
