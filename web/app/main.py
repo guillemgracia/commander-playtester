@@ -84,6 +84,7 @@ def public_deck(d):
     return {**{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket")},
             "commanders": [c["name"] for c in commanders],
             "colors": [x for x in "WUBRG" if x in identity],
+            "theorycrafted": bool(d["theorycrafted"]),
             "estimate": dk.estimate_bracket(cards),
             "game_changers": [c["name"] for c in cards if c.get("game_changer")],
             "problems": dk.problems(cards),

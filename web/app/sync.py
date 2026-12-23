@@ -60,6 +60,8 @@ class Sync:
         for item in listed:
             old = known.get(item["id"])
             if old and not old["archived"] and old["source_updated"] == item["updated"]:
+                # the flag can change without the card list changing
+                self.db.run("UPDATE decks SET theorycrafted=? WHERE id=?", int(item["theorycrafted"]), old["id"])
                 continue
             try:
                 self.db.save_deck(dk.archidekt_deck(item["id"]), "mine")

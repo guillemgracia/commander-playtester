@@ -86,6 +86,9 @@ def test_sync_filters_strangers_and_archives(monkeypatch):
         return [d["name"] for d in main.db.all("SELECT name FROM decks WHERE source='archidekt' AND archived=0")]
     main.sync.sync()
     assert main.sync.state["error"] is None and live() == ["D1"]
+    pages["list"][0]["theorycrafted"] = True      # flagged later, nothing else changed
+    main.sync.sync()
+    assert main.db.one("SELECT theorycrafted t FROM decks WHERE source_id='1'")["t"] == 1
     pages["list"] = [{"id": 4, "updatedAt": "a", "deckFormat": 3, "owner": {"username": "me"}}]
     main.sync.sync()
     assert live() == ["D4"]

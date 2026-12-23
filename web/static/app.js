@@ -3,6 +3,8 @@ const $ = s => document.querySelector(s);
 const PIP = {W: '#f7efc4', U: '#4a9ad4', B: '#4a4351', R: '#df5a3c', G: '#3f9a5c'};
 const BRACKET = {1: 'Exhibition', 2: 'Core', 3: 'Upgraded', 4: 'Optimized', 5: 'cEDH'};
 const BASIC = /^(Snow-Covered )?(Plains|Island|Swamp|Mountain|Forest|Wastes)$/;
+const USE = {all: 'All', used: 'Used', theory: 'Theorycrafted'};
+let use = USE[localStorage.use] ? localStorage.use : 'all';
 let decks = [], status = {}, current = null, openRun = null, drawn = '';
 
 // Builds elements; strings always become text, never markup.
@@ -45,14 +47,21 @@ function drawSide() {
   const q = $('#filter').value.toLowerCase();
   const hit = d => (d.name + ' ' + d.commanders.join(' ')).toLowerCase().includes(q);
   const group = (title, kind) => {
-    const list = decks.filter(d => d.kind === kind && hit(d));
+    const list = decks.filter(d => d.kind === kind && hit(d) && (kind !== 'mine' || use === 'all' || d.theorycrafted === (use === 'theory')));
     return list.length ? [title && h('h2', {}, title), ...list.map(d =>
       h('button', {class: 'deck', 'aria-current': String(d.id === current), onclick: () => { location.hash = '#/deck/' + d.id; }},
         art(d), h('span', {}, h('strong', {}, d.name), h('small', {}, d.problems.length ? 'Unfinished: ' + d.problems[0].replace('The deck has ', '') : d.commanders.join(' + '))),
         d.games ? h('b', {title: 'Win rate over ' + many(d.games, 'game')}, pct(d.win_rate)) : ''))] : [];
   };
+  const mine = decks.filter(d => d.kind === 'mine' && hit(d)), n = {all: mine.length, theory: mine.filter(d => d.theorycrafted).length};
+  n.used = n.all - n.theory;
+  for (const b of document.querySelectorAll('#use button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.use === use));
+    b.textContent = `${USE[b.dataset.use]} ${n[b.dataset.use]}`;
+  }
+  const none = n.all && !n[use] ? h('p', {class: 'none'}, use === 'theory' ? 'No theorycrafted decks' : 'No used decks') : '';
   const top = $('#decks').scrollTop;
-  $('#decks').replaceChildren(...group('', 'mine').filter(Boolean), ...group('Other decks', 'other'), ...group('EDHREC opponents', 'edhrec'));
+  $('#decks').replaceChildren(none, ...group('', 'mine').filter(Boolean), ...group('Other decks', 'other'), ...group('EDHREC opponents', 'edhrec'));
   $('#decks').scrollTop = top;
   const s = status.sync || {};
   $('#sync').disabled = !!s.running || !status.username;
@@ -264,6 +273,7 @@ function route() {
 }
 $('#dialog').addEventListener('close', () => { openRun = null; });
 $('#filter').addEventListener('input', drawSide);
+$('#use').addEventListener('click', e => { const v = e.target.dataset.use; if (v) { use = localStorage.use = v; drawSide(); } });
 $('#sync').addEventListener('click', () => act(() => api('/sync', 'POST')));
 $('#add').addEventListener('click', showAdd);
 addEventListener('hashchange', route);

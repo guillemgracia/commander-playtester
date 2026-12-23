@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS decks(
   source_updated TEXT,
   snapshot TEXT NOT NULL,          -- current card list
   archived INTEGER NOT NULL DEFAULT 0,
+  theorycrafted INTEGER NOT NULL DEFAULT 0,
   UNIQUE(source, source_id)
 );
 CREATE TABLE IF NOT EXISTS snapshots(
@@ -72,6 +73,8 @@ class DB:
         self.con.execute("PRAGMA journal_mode=WAL")
         self.con.execute("PRAGMA foreign_keys=ON")
         self.con.executescript(SCHEMA)
+        if "theorycrafted" not in [r["name"] for r in self.con.execute("PRAGMA table_info(decks)")]:
+            self.con.execute("ALTER TABLE decks ADD COLUMN theorycrafted INTEGER NOT NULL DEFAULT 0")
 
     def all(self, sql, *args):
         with self.lock:
@@ -105,14 +108,14 @@ class DB:
             old = self.one("SELECT id, kind FROM decks WHERE source=? AND source_id=?",
                            deck["source"], deck["source_id"])
             values = (deck["name"], deck.get("owner"), deck.get("art"), deck.get("bracket"),
-                      deck.get("updated"), deck["hash"])
+                      deck.get("updated"), deck["hash"], int(deck.get("theorycrafted", False)))
             if old:
                 deck_id = old["id"]
-                self.run("UPDATE decks SET name=?,owner=?,art=?,bracket=?,source_updated=?,snapshot=?,"
+                self.run("UPDATE decks SET name=?,owner=?,art=?,bracket=?,source_updated=?,snapshot=?,theorycrafted=?,"
                          "archived=0,kind=? WHERE id=?", *values, kind, deck_id)
             else:
                 deck_id = self.run(
-                    "INSERT INTO decks(name,owner,art,bracket,source_updated,snapshot,source,source_id,kind)"
-                    " VALUES(?,?,?,?,?,?,?,?,?)", *values, deck["source"], deck["source_id"], kind)
+                    "INSERT INTO decks(name,owner,art,bracket,source_updated,snapshot,theorycrafted,source,source_id,kind)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?)", *values, deck["source"], deck["source_id"], kind)
             self.run("INSERT OR IGNORE INTO deck_versions VALUES(?,?,?)", deck_id, deck["hash"], now)
             return deck_id

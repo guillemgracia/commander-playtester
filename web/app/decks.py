@@ -59,7 +59,7 @@ def archidekt_id(link):
 
 
 def archidekt_list(username):
-    """Public Commander decks of a user, as {id, updated}."""
+    """Public Commander decks of a user, as {id, updated, theorycrafted}."""
     found, page = [], 1
     while page <= 40:
         data = fetch_json(f"{ARCHIDEKT}/v3/", "Your Archidekt deck list",
@@ -68,7 +68,8 @@ def archidekt_list(username):
             owner = (d.get("owner") or {}).get("username", "")
             # Archidekt ignores filters it does not know and then lists everyone's decks.
             if owner.lower() == username.lower() and d.get("deckFormat") == COMMANDER_FORMAT:
-                found.append({"id": str(d["id"]), "updated": d.get("updatedAt")})
+                found.append({"id": str(d["id"]), "updated": d.get("updatedAt"),
+                              "theorycrafted": bool(d.get("theorycrafted"))})
         if not data.get("next"):
             return found
         page += 1
@@ -103,6 +104,7 @@ def parse_archidekt(data):
         "owner": (data.get("owner") or {}).get("username"),
         "art": data.get("customFeatured") or data.get("featured") or None,
         "bracket": data.get("edhBracket"), "updated": data.get("updatedAt"),
+        "theorycrafted": bool(data.get("theorycrafted")),
     }, cards)
 
 
