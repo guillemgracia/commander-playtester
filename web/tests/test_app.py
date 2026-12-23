@@ -15,7 +15,7 @@ os.environ.update(DB_PATH=tempfile.mkdtemp() + "/t.db", ENGINE_URL=f"http://127.
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import decks as dk, main  # noqa: E402
-from app.stats import summarize, wilson  # noqa: E402
+from app.stats import by_players, stand_ins, summarize, wilson  # noqa: E402
 
 LIST = "Commander\n1 Hylda of the Icy Crown\n\nDeck\n1x Sol Ring (C21) 263\n98 Island\n"
 
@@ -249,3 +249,12 @@ def test_chat_without_key(web):
     deck = add(web, "No key")
     if main.agent.client is None:
         assert web.post(f"/api/decks/{deck}/chat", json={"text": "hi"}).status_code == 400
+
+
+def test_results_by_player():
+    def game(ai, winner, fallbacks):
+        seats = [{"ai_decisions": 10, "ai_fallbacks": fallbacks, "ai_problem": "late"}, {}, {}, {}]
+        return {"status": "done", "hero": 0, "ai": ai, "opponent_ai": "heuristic", "result": json.dumps({"winner": winner, "seats": seats})}
+    games = [game("mine", 0, 5), game("mine", 1, 5), game("good", 0, 1)]
+    assert [(p["ai"], p["games"], p["wins"]) for p in by_players(games)] == [("mine", 2, 1), ("good", 1, 1)]
+    assert stand_ins(games) == [{"ai": "mine", "share": 0.5, "problem": "late"}]

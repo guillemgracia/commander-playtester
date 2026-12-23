@@ -19,7 +19,7 @@ from . import decks as dk
 from .agent import MODELS, Agent
 from .db import DB
 from .runner import Engine, Runner
-from .stats import summarize
+from .stats import by_players, stand_ins, summarize
 from .sync import Sync
 
 logging.basicConfig(level=logging.INFO)
@@ -75,7 +75,7 @@ def need(row):
 
 
 def games_of(deck_id, snapshot=None):
-    sql = ("SELECT g.status, g.hero, g.result, r.snapshot FROM games g JOIN runs r ON r.id=g.run_id"
+    sql = ("SELECT g.status, g.hero, g.result, r.snapshot, r.ai, r.opponent_ai FROM games g JOIN runs r ON r.id=g.run_id"
            " WHERE r.deck_id=? AND g.status IN('done','failed')")
     return db.all(sql + " AND r.snapshot=?", deck_id, snapshot) if snapshot else db.all(sql, deck_id)
 
@@ -196,6 +196,7 @@ def get_deck(deck_id: int):
         if s["games"] or v["hash"] == d["snapshot"]:
             versions.append({"hash": v["hash"], "created": v["created"], "current": v["hash"] == d["snapshot"],
                              **{k: s[k] for k in ("games", "wins", "win_rate", "interval")}})
+    played = games_of(deck_id, d["snapshot"])
     cards = db.cards(d["snapshot"])
     for c in cards:
         c.update({k: v for k, v in (db.card(c["name"]) or {}).items() if k in dk.IN_DECK and c.get(k) in (None, "", "Other")})
@@ -203,7 +204,7 @@ def get_deck(deck_id: int):
     if any(not c.get("uid") for c in cards):
         learn_cards([c["name"] for c in cards if not c.get("uid")])
     return {**public_deck(d), "cards": cards, "suggestions": suggestions(deck_id, cards), "versions": versions,
-            "stats": summarize(games_of(deck_id, d["snapshot"])),
+            "stats": {**summarize(played), "by_players": by_players(played), "stand_ins": stand_ins(played)},
             "runs": [public_run(r) for r in db.all("SELECT * FROM runs WHERE deck_id=? ORDER BY id DESC", deck_id)]}
 
 

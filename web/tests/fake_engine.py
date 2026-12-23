@@ -24,7 +24,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            return self.send(200, {"ok": True, "forge_version": "fake", "ais": ["heuristic", "mc"], "workers": 4})
+            return self.send(200, {"ok": True, "forge_version": "fake", "ais": ["heuristic", "mc"], "workers": 4,
+                                   "ai_details": [{"id": "heuristic", "label": "Forge standard", "description": "Fast."},
+                                                  {"id": "mc", "label": "Forge look-ahead", "description": "Slower."}]})
         gid = self.path.split("/")[2]
         if gid not in GAMES:
             return self.send(404, {})

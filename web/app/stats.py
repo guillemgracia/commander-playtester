@@ -50,3 +50,26 @@ def summarize(games):
         "lands_t5": mean(seat("lands_by_turn_5")),
         "duration_s": mean([r.get("duration_s") for _, r in played]),
     }
+
+
+def by_players(games):
+    """The same games split by who played them, for decks tested with more than one AI."""
+    groups = {}
+    for g in games:
+        groups.setdefault((g["ai"], g["opponent_ai"]), []).append(g)
+    return [{"ai": a, "opponent_ai": o, **{k: s[k] for k in ("games", "wins", "win_rate", "interval")}}
+            for (a, o), group in groups.items() if (s := summarize(group))["games"]]
+
+
+def stand_ins(games):
+    """Outside AIs that left more than a tenth of their decisions to Forge: {ai, share, problem}."""
+    seen = {}
+    for g in games:
+        result = json.loads(g["result"]) if g["result"] else {}
+        for i, seat in enumerate(result.get("seats") or []):
+            if seat.get("ai_decisions"):
+                t = seen.setdefault(g["ai"] if i == g["hero"] else g["opponent_ai"], [0, 0, None])
+                t[0] += seat.get("ai_fallbacks") or 0
+                t[1] += seat["ai_decisions"]
+                t[2] = seat.get("ai_problem") or t[2]
+    return [{"ai": a, "share": f / n, "problem": p} for a, (f, n, p) in seen.items() if f / n > 0.1]

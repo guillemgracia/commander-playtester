@@ -90,6 +90,7 @@ function drawEmpty() {
   $('#main').replaceChildren(box);
 }
 
+const aiName = id => (status.engine?.ai_details || []).find(a => a.id === id)?.label || id;
 function resultBlock(s) {
   if (!s.games) return h('p', {class: 'dim'}, 'No games yet for this version of the deck.');
   const [lo, hi] = s.interval, verdict = lo > .25 ? 'Better than an even share of wins.' : hi < .25 ? 'Worse than an even share of wins.'
@@ -103,7 +104,10 @@ function resultBlock(s) {
           h('div', {class: 'fair', style: 'left:25%'}), h('span', {}, '25% is an even share')))),
     h('dl', {class: 'facts'}, fact('Average winning turn', num(s.win_turn)), fact('Commander first cast, turn', num(s.commander_turn)),
       fact('Mulligans per game', num(s.mulligans, 2)), fact('Lands by turn 5', num(s.lands_t5)), fact('Short on lands', pct(s.screw)), fact('Flooded with lands', pct(s.flood)), fact('Draws', s.draws)),
-    s.failed || s.timed_out ? h('p', {class: 'dim small'}, `Left out: ${many(s.timed_out, 'game')} over the time limit, ${s.failed} failed.`) : null);
+    s.failed || s.timed_out ? h('p', {class: 'dim small'}, `Left out: ${many(s.timed_out, 'game')} over the time limit, ${s.failed} failed.`) : null,
+    ...s.stand_ins.map(a => h('p', {class: 'bad small'}, `Forge made ${pct(a.share)} of the decisions for ${aiName(a.ai)}, so these results say little about that AI.${a.problem ? ' Last problem: ' + a.problem : ''}`)),
+    s.by_players.length > 1 && h('div', {class: 'scroll', style: 'margin-top:20px'}, h('table', {}, h('thead', {}, h('tr', {}, ...['Your deck played by', 'Opponents played by', 'Games', 'Win rate', 'Likely range'].map(t => h('th', {}, t)))),
+      h('tbody', {}, ...s.by_players.map(p => h('tr', {}, h('td', {}, aiName(p.ai)), h('td', {}, aiName(p.opponent_ai)), h('td', {}, p.games), h('td', {}, pct(p.win_rate)), h('td', {}, `${pct(p.interval[0])} to ${pct(p.interval[1])}`)))))));
 }
 
 function runForm(d) {
@@ -144,7 +148,7 @@ function runTable(d) {
   return h('div', {class: 'scroll'}, h('table', {}, h('thead', {}, h('tr', {}, ...['Started', 'Opponents', 'Progress', 'Won', ''].map(t => h('th', {}, t)))),
     h('tbody', {}, ...d.runs.map(r => {
       const live = ['preparing', 'running'].includes(r.status);
-      return h('tr', {}, h('td', {}, when(r.created)), h('td', {}, r.opponents.mode === 'random' ? 'Random EDHREC' + (r.opponents.bracket ? ', bracket ' + r.opponents.bracket : '') : 'Chosen decks'),
+      return h('tr', {}, h('td', {}, when(r.created)), h('td', {}, h('div', {class: 'small dim'}, r.ai === r.opponent_ai ? aiName(r.ai) : `${aiName(r.ai)} against ${aiName(r.opponent_ai)}`), r.opponents.mode === 'random' ? 'Random EDHREC' + (r.opponents.bracket ? ', bracket ' + r.opponents.bracket : '') : 'Chosen decks'),
         h('td', {}, live && h('progress', {max: r.games, value: r.finished}), `${RUN[r.status]}, ${r.finished} of ${r.games}`,
           r.note && h('div', {class: 'small ' + (r.status === 'failed' ? 'bad' : 'dim')}, r.note)),
         h('td', {}, r.finished ? `${r.wins} (${pct(r.win_rate)})` : ''),
