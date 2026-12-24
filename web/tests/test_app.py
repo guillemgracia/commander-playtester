@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 
+import httpx
 import pytest
 
 from tests import fake_engine
@@ -451,3 +452,20 @@ def test_random_opponents_of_older_versions_leave_the_list(tmp_path):
     db.run("DELETE FROM settings")
     db = DB(tmp_path / "o.db")
     assert [d["kind"] for d in db.all("SELECT kind FROM decks ORDER BY id")] == ["pool", "edhrec"]
+
+
+def test_cards_the_ai_plays_badly(web, monkeypatch):
+    monkeypatch.setattr(dk, "lookup_cards", lambda names: [])
+    deck = add(web, "Weak", LIST.replace("Sol Ring (C21) 263", "Ghostway"))
+    d = web.get(f"/api/decks/{deck}").json()
+    assert d["weak"] == 1 and [c["name"] for c in d["cards"] if c["weak"]] == ["Ghostway"]
+    for answer in (None, httpx.ConnectError("off")):        # an older engine, no engine
+        main.runner.weak_cards.clear()
+
+        def post(*a, **k):
+            if answer:
+                raise answer
+            return httpx.Response(200, json={"unsupported": []})
+        monkeypatch.setattr(main.runner.engine.http, "post", post)
+        d = web.get(f"/api/decks/{deck}").json()
+        assert d["weak"] is None and not any(c["weak"] for c in d["cards"])

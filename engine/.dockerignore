@@ -3,3 +3,4 @@
 !src/*.py
 !profiles
 !ais.json
+!hints.txt

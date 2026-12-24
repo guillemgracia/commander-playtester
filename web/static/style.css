@@ -135,3 +135,5 @@ dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background
 .picks{list-style:none;margin:0;padding:0}.picks li{border-top:1px solid var(--line)}.picks label.check{min-height:44px;padding:4px 0}
 .keep{position:sticky;bottom:-24px;background:var(--bg);padding:12px 0;margin-bottom:-12px;border-top:1px solid var(--line)}
 @media(max-width:760px){.games li{grid-template-columns:28px minmax(0,1fr)}.games .row{grid-column:2}}
+.weak{display:inline-block;background:#a8261c;color:#fff;border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;line-height:18px}
+.card .weak{position:absolute;top:0;right:0;font-size:11px;line-height:14px;border-radius:0 0 0 6px}.card .weak.low{right:44px;border-radius:0 0 6px 6px}.text .name .weak{margin-left:6px}

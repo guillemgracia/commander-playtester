@@ -284,12 +284,14 @@ def get_deck(deck_id: int):
                              **{k: s[k] for k in ("games", "wins", "win_rate", "interval")}})
     played = games_of(deck_id, d["snapshot"])
     cards = db.cards(d["snapshot"])
+    weak = runner.weak(d["name"], d["snapshot"])
     for c in cards:
+        c["weak"] = c["name"] in (weak or ())
         c.update({k: v for k, v in (db.card(c["name"]) or {}).items() if k in dk.IN_DECK and c.get(k) in (None, "", "Other")})
         c["owned"] = db.owned(c["name"])
     if any(not c.get("uid") for c in cards):
         learn_cards([c["name"] for c in cards if not c.get("uid")])
-    return {**public_deck(d), "cards": cards, "suggestions": suggestions(deck_id, cards), "versions": versions,
+    return {**public_deck(d), "cards": cards, "weak": None if weak is None else len(weak), "suggestions": suggestions(deck_id, cards), "versions": versions,
             "stats": {**summarize(played), "by_players": by_players(played), "stand_ins": stand_ins(played)},
             "runs": [public_run(r) for r in db.all("SELECT * FROM runs WHERE deck_id=? ORDER BY id DESC", deck_id)]}
 

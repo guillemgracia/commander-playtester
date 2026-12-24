@@ -18,7 +18,6 @@ import forge.model.FModel;
 import forge.util.MyRandom;
 import java.io.*;
 import java.lang.management.ManagementFactory;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -31,6 +30,7 @@ import java.util.zip.GZIPOutputStream;
  * Usage (working directory must be the Forge install):
  *   PodRunner <pods.tsv | -> <outDir> <profileDir> <timeoutSeconds> [cardNamesFile]
  * Each input line: podId, seed, four deck paths, four brains, optional timeout. "-" reads lines from stdin.
+ * With "check-hints" as the first argument it only checks hints.txt, and fails when a line is wrong.
  * Finished pods are skipped, so a run can resume. cardNamesFile receives every card name Forge supports.
  *
  * Brains: heuristic (Forge's rule-based AI), mc (Flat Monte Carlo, Default profile), mc:<Profile>,
@@ -55,8 +55,10 @@ public class PodRunner {
         GuiBase.setInterface(new GuiDesktop());
         FModel.initialize(null, null);
         AiProfileUtil.loadAllProfiles(a[2]);
-        addHints();
-        if (a.length > 4) { writeCardNames(Paths.get(a[4])); }
+        int problems = 0;
+        for (String problem : Hints.apply(Paths.get(System.getProperty("hints", a[2] + "/../hints.txt")))) { problems++; System.err.println("hints.txt " + problem); }
+        if (a[0].equals("check-hints")) { System.exit(problems == 0 ? 0 : 1); }
+        if (a.length > 4) { writeCardNames(Paths.get(a[4])); writeWeakCards(Paths.get(a[4] + ".weak")); }
         if (serve) { System.out.println("READY"); }
         BufferedReader in = serve ? new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))
                 : Files.newBufferedReader(Paths.get(a[0]));
@@ -83,8 +85,21 @@ public class PodRunner {
                 names.add(c.getRules().getMainPart().getName() + " // " + c.getRules().getOtherPart().getName());
             }
         }
+        replace(file, names);
+    }
+
+    /** The cards Forge marks as ones its AI plays badly, without those that hints.txt takes the mark from. */
+    static void writeWeakCards(Path file) throws IOException {
+        Set<String> names = new TreeSet<>();
+        for (PaperCard c : FModel.getMagicDb().getCommonCards().getUniqueCards()) {
+            if (c.getRules().getAiHints().getRemAIDecks()) { names.add(c.getRules().getName()); }
+        }
+        replace(file, names);
+    }
+
+    private static void replace(Path file, Collection<String> lines) throws IOException {
         Path tmp = file.resolveSibling(file.getFileName() + "." + ProcessHandle.current().pid());
-        Files.write(tmp, names);
+        Files.write(tmp, lines);
         Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE);
     }
 
@@ -107,23 +122,6 @@ public class PodRunner {
         LobbyPlayerAi p = records != null && opts == null ? new SeatPlayer(name, null, pod, records) : new LobbyPlayerAi(name, opts);
         p.setAiProfile(profile);
         return p;
-    }
-
-    /**
-     * What Forge's AI should wait for before it plays a card, for cards whose own script does not say. Forge's scripts
-     * use the same NeedsToPlay hint. Ringsight finds a card that shares a color with a legendary creature you control,
-     * and the Ring makes any creature legendary, so without a colored creature it finds nothing.
-     */
-    private static final Map<String, String> NEEDS_TO_PLAY = Map.of("Ringsight", "Creature.YouCtrl+nonColorless");
-
-    /** The hint goes on the card's definition, because Forge makes a card anew from it at every zone change. */
-    private static void addHints() throws ReflectiveOperationException {
-        Method add = Class.forName("forge.card.CardFace").getDeclaredMethod("addSVar", String.class, String.class);
-        add.setAccessible(true); // only Forge's own script reader is meant to call it
-        for (Map.Entry<String, String> hint : NEEDS_TO_PLAY.entrySet()) {
-            PaperCard c = FModel.getMagicDb().getCommonCards().getCard(hint.getKey());
-            if (c != null) { add.invoke(c.getRules().getMainPart(), "NeedsToPlay", hint.getValue()); }
-        }
     }
 
     static boolean play(String[] f, Path dest, int timeout) throws Exception {

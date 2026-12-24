@@ -16,7 +16,7 @@ FROM eclipse-temurin:21-jdk-noble AS runner
 ARG FORGE_VERSION=2.0.16
 COPY --from=forge /opt/forge/forge-gui-desktop-${FORGE_VERSION}-jar-with-dependencies.jar /forge.jar
 COPY src/*.java /src/
-RUN javac -nowarn -cp /forge.jar -d /build /src/PodRunner.java /src/SeatPlayer.java /src/ReplayWriter.java
+RUN javac -nowarn -cp /forge.jar -d /build /src/PodRunner.java /src/SeatPlayer.java /src/ReplayWriter.java /src/Hints.java
 
 FROM python:3.13-slim
 ARG FORGE_VERSION=2.0.16
@@ -27,11 +27,13 @@ RUN useradd --create-home --home-dir /home/engine --uid 1000 engine && install -
 COPY --from=forge --chown=engine /opt/forge /opt/forge
 COPY --from=runner /build /app/build
 COPY profiles /app/profiles
-COPY ais.json /app/
+COPY ais.json hints.txt /app/
 COPY src/engine.py src/parse_log.py /app/src/
 ARG ENGINE_REVISION=
 ENV ENGINE_REVISION=${ENGINE_REVISION}
 USER engine
+# A typo in hints.txt stops the build here instead of being ignored later.
+RUN cd /opt/forge && java -Djava.awt.headless=true -cp /app/build:/opt/forge/forge-gui-desktop-${FORGE_VERSION}-jar-with-dependencies.jar PodRunner check-hints /tmp /app/profiles 0
 VOLUME /data
 EXPOSE 8081
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s \

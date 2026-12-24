@@ -172,15 +172,20 @@ def fold(name):
     return "".join(c for c in name if not unicodedata.combining(c)).replace("’", "'").lower().strip()
 
 
-card_names = None
+card_names = weak_names = None
 
 
-def unsupported(dck):
-    global card_names
+def names_in(path):
+    with open(path, encoding="utf-8") as f:
+        return {fold(x) for x in f}
+
+
+def check(dck):
+    """The deck's cards that Forge lacks, and those its AI plays badly and so mostly leaves in hand."""
+    global card_names, weak_names
     if card_names is None:
-        with open(CARDS, encoding="utf-8") as f:
-            card_names = {fold(x) for x in f}
-    missing, section = [], None
+        card_names, weak_names = names_in(CARDS), names_in(CARDS + ".weak")
+    missing, weak, section = [], [], None
     for line in dck.splitlines():
         line = line.strip()
         if line.startswith("["):
@@ -189,9 +194,11 @@ def unsupported(dck):
         m = re.match(r"\d+\s+([^|]+)", line)
         if m and section in ("[main]", "[commander]"):
             name = m.group(1).strip()
-            if fold(name) not in card_names and fold(name.split(" // ")[0]) not in card_names and name not in missing:
-                missing.append(name)
-    return missing
+            known = {fold(name), fold(name.split(" // ")[0])}
+            found = missing if not known & card_names else weak if known & weak_names else None
+            if found is not None and name not in found:
+                found.append(name)
+    return {"unsupported": missing, "weak": weak}
 
 
 def spec_of(body):
@@ -276,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/check":
                 if not os.path.exists(CARDS):
                     return self.reply(503, {"error": "engine is still starting"})
-                return self.reply(200, {"unsupported": unsupported(b["dck"])})
+                return self.reply(200, check(b["dck"]))
             if self.path != "/games":
                 return self.reply(404, {"error": "not found"})
             gid, spec = str(b["id"]), spec_of(b)
