@@ -84,6 +84,7 @@ def test_how_much_the_ai_knows(web, lib):  # noqa: F811
     g = main.db.one("SELECT id, seats FROM games WHERE run_id=?", run["id"])
     seats = json.loads(g["seats"])
     seats[0].update(ai_knows=97, ai_weak=["Ghostway"])
+    seats[1].update(ai_knows=None, ai_weak=[])          # an engine that cannot say
     main.db.run("UPDATE games SET seats=? WHERE id=?", json.dumps(seats), g["id"])
     lib.sync()
     got = lib.all("SELECT ai_knows, ai_weak FROM seats s JOIN matches m ON m.id=s.match_id WHERE m.app_id=? ORDER BY seat", f"forge:{g['id']}")

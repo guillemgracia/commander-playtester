@@ -98,7 +98,7 @@ CREATE TABLE seats(
   commander_turn INTEGER,
   final_life INTEGER,
   ai_knows INTEGER,                -- percent of the deck that the AI is known to play well, when the game was set up
-  ai_weak TEXT,                    -- JSON list of the cards it plays badly
+  ai_weak TEXT,                    -- JSON list of the cards it plays badly; null when nobody knows. ai_knows also counts cards Forge lacks
   ai_decisions INTEGER,            -- outside AIs only: decisions asked, and how many Forge had to make instead
   ai_fallbacks INTEGER,
   stats TEXT NOT NULL,             -- JSON with everything the source says about this seat
@@ -326,7 +326,7 @@ class Library:
                           "commander": json.dumps([c["name"] for c in cards if c["commander"]], ensure_ascii=False),
                           "deck_url": f"https://archidekt.com/decks/{row['source_id']}" if row.get("source") == "archidekt" else None,
                           "bracket": bracket, "bracket_from": origin if bracket else "unknown", "tested": int(n == g["hero"]),
-                          "ai_knows": s.get("ai_knows"), "ai_weak": None if s.get("ai_weak") is None else json.dumps(s["ai_weak"], ensure_ascii=False),
+                          "ai_knows": s.get("ai_knows"), "ai_weak": None if s.get("ai_knows") is None else json.dumps(s["ai_weak"], ensure_ascii=False),
                           **{k: r.get(v) for k, v in (("eliminated_turn", "eliminated_turn"), ("own_turns", "own_turns"), ("mulligans", "mulligans"),
                              ("commander_turn", "commander_cast_turn"), ("final_life", "final_life"), ("ai_decisions", "ai_decisions"),
                              ("ai_fallbacks", "ai_fallbacks"))},
