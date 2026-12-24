@@ -61,19 +61,39 @@ def chosen(choice, seats):
 
 def choice_of(frames, step, choices, seats):
     """The "n" of the choice that a frame shows. When a player did the same thing more than once in a turn, both lists must agree on
-    how often, or it could be the wrong one."""
-    names, seen, wanted, place = {}, Counter(), None, 0
+    how often, or it could be the wrong one. Newer records name the frame before each choice, which settles it, and hold what
+    triggers were aimed at."""
+    names, seen, wanted, place, shown = {}, Counter(), None, 0, []
     for n, f in enumerate(frames):
         learn(names, f)
         what = happened(f, names)
+        shown.append(what)
         if what:
             seen[what] += 1
             if n == step:
                 wanted, place = what, seen[what]
     if not wanted:
         return None
-    same = [c["n"] for c in choices if chosen(c, seats) == wanted]
-    return same[place - 1] if len(same) == seen[wanted] else None
+    same = [c for c in choices if chosen(c, seats) == wanted]
+    if not any("frame" in c for c in choices):
+        return same[place - 1]["n"] if len(same) == seen[wanted] else None
+    before = max((n for n in range(step) if shown[n] == wanted), default=-1)
+    found = [c["n"] for c in same if before <= c.get("frame", -1) < step]
+    if found or wanted[2] != "ability":
+        return found[-1] if found else None
+    # a trigger: nobody chose to have it, but perhaps its target or mode. Several at once can't be told apart
+    start = end = step
+    while start and frames[start - 1].get("kind") == "ability":
+        start -= 1
+    while end + 1 < len(frames) and frames[end + 1].get("kind") == "ability":
+        end += 1
+    if shown[start:end + 1].count(wanted) > 1:
+        return None
+    first = start - 1 - (start > 0 and frames[start - 1].get("kind") == "resolve")      # what resolves names the frame before it
+    seat, turn, _, card = wanted
+    return next((c["n"] for c in choices if c["decision"] == "choose" and c.get("choose_kind") in ("target", "mode") and "play" not in c
+                 and first <= c.get("frame", -1) < step and seats.get(c["seat"]) == seat and c["state"].get("turn") == turn
+                 and (c.get("source") or {}).get("name") == card), None)
 
 
 class Reviews:

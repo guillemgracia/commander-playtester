@@ -61,14 +61,15 @@ class Match:
         Each step is a frame of engine/docs/replay-format.md (turn, phase, kind, text, seat...) with the whole table filled in: `zones`
         and `players` are complete, and each card in a zone has its name and type. `step` is the number the app and the notes use."""
         rows = self._lib.rows("SELECT data FROM replays WHERE match_id=?", self.id)
-        cards, zones, players = {}, {}, {}
+        cards, zones, players, sky = {}, {}, {}, None
         for step, text in enumerate(gzip.decompress(rows[0]["data"]).decode().strip().split("\n")[1:] if rows else []):
             frame = json.loads(text)
             cards.update(frame.get("cards") or {})
             zones.update(frame.get("zones") or {})
             for seat, changed in (frame.get("players") or {}).items():
                 players[seat] = {**players.get(seat, {}), **changed}
-            yield {**frame, "step": step, "players": {k: dict(v) for k, v in players.items()},
+            sky = frame.get("day_night") or sky
+            yield {**frame, "step": step, "day_night": sky, "players": {k: dict(v) for k, v in players.items()},
                    "zones": {k: [{**cards.get(c["id"], {}), **c} for c in v] for k, v in zones.items()}}
 
 

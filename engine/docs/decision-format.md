@@ -84,7 +84,7 @@ Everything after `commander_damage_taken` on a player, and after `toughness` on 
 - **Face-down cards** carry `face_down` and are called "Face-down card", unless the choosing seat may look at them.
 - **Things to aim at** (`targets`, `target`, `source`, `defenders`) are `{"id", "name", "controller"}`, with `card:`, `player:` or `stack:` in front of the id.
 
-Not recorded: how costs were paid (which lands were tapped, what was sacrificed as a cost) and how combat damage was divided. The replay shows the result of both. Cards that a seat saw earlier, such as an opponent's revealed hand or a card it left on top with scry, are not repeated in later states.
+Not recorded: how costs were paid (which lands were tapped, what was sacrificed as a cost) and how combat damage was divided. The replay shows the result of both. Cards that a seat saw earlier, such as an opponent's revealed hand or a card it left on top with scry, are not repeated in later states; the replay's `reveal` events say what was shown to whom.
 
 Card ids only have to be unique within a game. Use full English Oracle names. A `play` option is `{"id", "card", "card_id", "kind", "text", "targets"}`, with `kind` one of `land`, `spell` or `ability`. Cards that are a commander carry `"commander": true`.
 

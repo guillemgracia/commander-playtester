@@ -160,6 +160,33 @@ public final class ReplayWriter {
         });
     }
 
+    /** Cards were shown to a player who could not see them, or not all together. Several viewers of one showing share an event. */
+    static void revealed(Game game, Player to, Player owner, ZoneType zone, List<Integer> cards) {
+        ReplayWriter w = OPEN.get(game);
+        if (w == null || cards.isEmpty()) { return; }
+        w.guard(() -> {
+            List<String> ids = new ArrayList<>();
+            for (int c : cards) { ids.add(String.valueOf(c)); }
+            int from = w.seats.indexOf(owner);
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("event", "reveal");
+            o.put("seats", new ArrayList<>(List.of(w.seats.indexOf(to))));
+            if (from >= 0) { o.put("owner", from); }
+            if (zone != null) { o.put("zone", zone.name().toLowerCase()); }
+            o.put("cards", ids);
+            Map<String, Object> last = w.events.isEmpty() ? Map.of() : w.events.get(w.events.size() - 1);
+            Map<String, Object> same = new LinkedHashMap<>(last);
+            Object seen = same.put("seats", o.get("seats"));
+            if (same.equals(o) && seen instanceof List<?> l && !l.contains(w.seats.indexOf(to))) {
+                List<Object> both = new ArrayList<>(l);
+                both.add(w.seats.indexOf(to));
+                last.put("seats", both);
+            } else {
+                w.events.add(o);
+            }
+        });
+    }
+
     private static String id(CardView c) { return c == null ? null : String.valueOf(c.getId()); }
 
     private Integer who(PlayerView p) { int i = index(p); return i < 0 ? null : i; }
