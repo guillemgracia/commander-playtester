@@ -12,11 +12,11 @@ The app keeps every finished match in one SQLite file, `matches.db`: playtests, 
 | `seats` | player in a match | who chose (AI, LLM or person), commander, deck, bracket and where it came from, won, mulligans, elimination, how much of the deck the AI can play (`ai_knows`, `ai_weak`), and all other statistics in `stats` |
 | `decks`, `deck_cards` | version of a deck, card in it | the exact list that was played. A changed deck is a new row |
 | `records` | match with its plays | the choices or plays, gzipped, with counts |
-| `replays` | match with its full replay | everything that happened, step by step, with **every hand and library**. Only Forge playtests have one |
 | `judgements` | judged match | `score`: 0 good, 1 simple mistake, 2 invalid. No row means nobody judged it, not that it is good |
 | `reviews` | match you scored | your own `score` on the same scale. It goes before the judge's |
 | `notes` | note you wrote | `kind` (`bad`, `illegal`, `missed`, `good`, `other`), your `text`, what would have been `better`, who it is about, and the moment: step, turn, cards, the AI's own reason, and the recorded `choice` it belongs to when that can be told |
 | `cards` | card in a deck | cost, type, text, colors, power and toughness, Game Changer |
+| `replays` | match with its full replay | everything that happened, step by step, with **every hand and library**. Only Forge playtests have one |
 
 The view `training` lists the matches worth learning from: finished, with their plays, not scored as invalid, and each game once.
 
