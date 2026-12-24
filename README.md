@@ -51,6 +51,12 @@ The token gives access to your plan: keep it in Portainer or the app only. Your 
 
 You can also upload a transcript yourself, without any transcript service. Keys are kept in the `data` volume and never shown again. Anyone who can open the app can use them, so set `APP_PASSWORD` if others share your network. What the games contain is in [dataset/README.md](dataset/README.md#games-from-youtube).
 
+## Decks, collections and opponents
+
+- **Settings > Archidekt** lists the Archidekt users the app reads. For each one, choose the decks and switch the collection on or off. The first user is you: only those decks count as yours.
+- Random opponents are EDHREC average decks of the 400 most played commanders. Every game gets three new ones until 60 have played, and decks that yours has met least go first. For brackets 1 to 3, averages with too many Game Changers are left out, and so are averages made from too few decks.
+- Set a deck's bracket at the top of its page if Archidekt has none. Without it, the app guesses from the number of Game Changers.
+
 ## Matches
 
 **Matches** in the left panel lists every finished game that can be watched: your playtests, the games from videos and 43 recorded [mage-bench](https://github.com/GregorStocks/mage-bench) games. The table plays one step per second by default. Drag to move, scroll or pinch to zoom, and select a pile to see its cards.

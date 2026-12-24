@@ -129,3 +129,12 @@ dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background
  .tools label{width:auto;flex:1 1 95px}.curve{margin:0 auto}.sugs article,.detail{grid-template-columns:1fr;gap:12px}.detail img{max-width:240px}
 }
 #usage{margin:0;padding:8px 18px;border-bottom:1px solid var(--line)}#usage:empty{display:none}
+.games{list-style:none;margin:0 0 12px;padding:0}.games li{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:4px 12px;padding:12px 0;border-top:1px solid var(--line)}
+.games p{overflow-wrap:anywhere}.games .won{color:light-dark(#1f7a43,#7fd6a0)}.games .n{font-variant-numeric:tabular-nums}.games .row{align-self:start;gap:18px}
+.level{display:flex;align-items:center;gap:10px;margin:6px 0}.level select{width:auto;max-width:100%;min-height:36px;padding:4px 8px;margin:0!important;font-size:14px!important}
+.users{list-style:none;margin:0 0 16px;padding:0}.users li{padding:14px 0;border-top:1px solid var(--line);display:grid;gap:6px}.users strong{font-size:18px;overflow-wrap:anywhere}
+.users .row{gap:8px 20px}.users .tag{font-size:13px;font-weight:600;color:var(--accent);margin-left:8px}
+.adduser{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.adduser label{flex:1 1 240px;max-width:420px}
+.picks{list-style:none;margin:0;padding:0}.picks li{border-top:1px solid var(--line)}.picks label.check{min-height:44px;padding:4px 0}
+.keep{position:sticky;bottom:-24px;background:var(--bg);padding:12px 0;margin-bottom:-12px;border-top:1px solid var(--line)}
+@media(max-width:760px){.games li{grid-template-columns:28px minmax(0,1fr)}.games .row{grid-column:2}}
