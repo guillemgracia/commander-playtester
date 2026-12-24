@@ -97,7 +97,7 @@ The engine POSTs one JSON question per decision and waits up to 60 seconds. Ever
 | `attack` | `attackers` with their `can_attack`, `defenders` | `{"attacks": {"<attacker id>": "<defender id>"}}` |
 | `block` | `attackers`, `blockers` with their `can_block` | `{"blocks": {"<blocker id>": "<attacker id>"}}` |
 
-Each `play` option adds `source` (the card), `effects`, `used_this_turn` and `forge_would_play`. A play with exactly one target is offered once per legal `target`, so your AI picks it; `forge_would_play` marks the one Forge would aim at. `combo_step` marks the next step of a combo that Forge can repeat until it wins, with its targets already set. An answer to `play` may add `"why": "<your reason>"`, which the replay shows, and `scores` (any JSON), which is kept in the record.
+Each `play` option adds `source` (the card), `effects`, `used_this_turn`, `forge_would_play` and, when Forge would not, its reason in `forge_says`. A play with exactly one target is offered once per legal `target`, so your AI picks it; `forge_would_play` marks the one Forge would aim at. `combo_step` marks the next step of a combo that Forge can repeat until it wins, with its targets already set. An answer to `play` may add `"why": "<your reason>"`, which the replay shows, and `scores` (any JSON), which is kept in the record.
 
 Answer `{"forge": true}` to leave a decision to Forge on purpose; it does not count as a fallback. Forge settles modes, payments, triggers and other targets, and offers plays with several targets only when it found some. If an answer is late, broken or illegal, Forge makes that decision. Each result reports `ai_decisions`, `ai_fallbacks` and `ai_problem` for the seat: with many fallbacks you are measuring Forge, not your AI.
 
