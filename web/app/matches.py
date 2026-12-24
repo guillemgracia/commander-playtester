@@ -278,7 +278,8 @@ def from_plays(game, types):
         table.players[str(i)] = {"life": 40}
         table.zones[f"{i}/command"] = [table.card(c, type=types.get(c)) for c in d["commander"]]
     table.frame("start", "The game begins")
-    for play in game["plays"]:
+    for number, play in enumerate(game["plays"]):
+        written = len(table.frames)
         seat = names.index(play["seat"]) if play["seat"] in names else None
         if play["turn"] != table.turn:
             table.turn, table.active = play["turn"], seat
@@ -327,6 +328,9 @@ def from_plays(game, types):
             if x["seat"] in names:
                 table.players[str(names.index(x["seat"]))]["life"] = x["life"]
         table.frame(play["action"] if first else "other", text, seat, always=first)
+        for f in table.frames[written:]:
+            if f["kind"] != "turn":
+                f["play"] = number          # so the judge's errors can point at a step
         for out in game.get("eliminated") or []:
             if out["seat"] in names and out["turn"] < play["turn"]:
                 table.players[str(names.index(out["seat"]))]["lost"] = True
@@ -460,9 +464,26 @@ class Matches:
         rows = [r for r in rows if not source or r["source"] == source]
         return {"counts": counts, "total": len(rows), "matches": [{**r, "score": self.score(r["id"])} for r in rows[offset:offset + limit]]}
 
-    def score(self, match_id):
-        """What the judge gave the match: 0 good, 1 simple mistake, 2 invalid. None when it wasn't judged since it last changed."""
-        row = self.db.one("SELECT score, created FROM judgements WHERE match_id=?", match_id)
+    def record(self, match_id):
+        """A video game as it was written down, or None."""
+        path = self.videos / f"{match_id.removeprefix('video:')}.json"
+        if not re.fullmatch(r"video:[\w.-]+", match_id) or not path.exists():
+            return None
+        return _video(str(path), path.stat().st_mtime_ns)
+
+    def exists(self, match_id):
+        source, _, key = match_id.partition(":")
+        if not re.fullmatch(r"[\w.-]+", key):
+            return False
+        if source == "forge":
+            g = key.isdigit() and self.db.one("SELECT id, seed FROM games WHERE id=? AND status='done'", int(key))
+            return bool(g) and self.replay_path(g).exists()
+        return source == "mage" and (self.library / f"{key}.jsonl.gz").exists() or source == "video" and (self.videos / f"{key}.json").exists()
+
+    def score(self, match_id, rules=None):
+        """What the judge gave the match: 0 good, 1 simple mistake, 2 invalid. None when it wasn't judged since it last changed,
+        or not by these rules."""
+        row = self.db.one("SELECT score, created FROM judgements WHERE match_id=?1 AND (?2 IS NULL OR model=?2)", match_id, rules)
         path = self.videos / f"{match_id.removeprefix('video:')}.json"
         if not row or match_id.startswith("video:") and path.stat().st_mtime > row["created"]:      # read again since
             return None
