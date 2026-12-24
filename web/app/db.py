@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS videos(       -- transcripts of recorded games, see v
 CREATE TABLE IF NOT EXISTS judgements(   -- the AI's review of a match, see judge.py
   match_id TEXT PRIMARY KEY,
   stamp TEXT NOT NULL,             -- of the replay it read
+  score INTEGER NOT NULL,          -- 0 good | 1 simple mistake | 2 invalid
   model TEXT NOT NULL,
   created REAL NOT NULL,
   review TEXT NOT NULL

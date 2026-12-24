@@ -42,7 +42,7 @@ const Matches = (() => {
   const dated = m => m.created ? when(m.created) : m.date ? new Date(m.date + 'T12:00').toLocaleDateString([], {day: 'numeric', month: 'short', year: 'numeric'}) : '';
   function row(m) {
     return h('li', {}, h('a', {href: '#/match/' + encodeURIComponent(m.id)},
-      h('span', {class: 'mmeta'}, [SOURCE[m.source], m.channel, dated(m), m.turns && many(m.turns, 'turn')].filter(Boolean).join(' · ')), m.title && h('strong', {}, m.title),
+      h('span', {class: 'mmeta'}, [SOURCE[m.source], m.channel, dated(m), m.turns && many(m.turns, 'turn')].filter(Boolean).join(' · '), Judge.badge(m.score)), m.title && h('strong', {}, m.title),
       h('span', {class: 'mplayers'}, ...m.players.map(p => h('span', {class: p.name === m.winner ? 'won' : ''}, h('b', {}, p.name), h('small', {}, p.commander.join(' + ') || ' '),
         p.name === m.winner && h('em', {}, 'Winner')))), !m.winner && h('small', {class: 'dim'}, m.finished ? 'No winner recorded' : 'Stopped before the end')));
   }

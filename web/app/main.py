@@ -42,7 +42,7 @@ sync = Sync(db, int(os.environ.get("SYNC_HOUR", "4")))
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
 llm = LLM(db, agent)
 videos = Videos(db, DATA, llm)
-match_judge = Judge(db, matches, llm, lambda names: learn_cards(names))
+match_judge = Judge(db, matches, llm)
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 

@@ -62,7 +62,7 @@ You can also upload a transcript yourself, without any transcript service. Keys 
 
 **Matches** in the left panel lists every finished game that can be watched: your playtests, the games from videos and 43 recorded [mage-bench](https://github.com/GregorStocks/mage-bench) games. The table plays one step per second by default. Drag to move, scroll or pinch to zoom, and select a pile to see its cards.
 
-**Judge**, at the top of a match, lists plays that look illegal and actions a player missed. Select one to see it on the table. Automatic checks are free and run whenever you open a match: missed land drops, mana left unused and searches that found nothing in Forge games, and two lands in one turn in video games. **Full review by AI** reads the whole match with the text of every card. It runs only when you ask, shows roughly how much it will read first, and uses the model chosen for the judge under **AI models**. It can be wrong, so check the card.
+**Judge**, at the top of a match, has an AI look for illegal plays and scores the match: 0 is good, 1 has a simple mistake anybody could make, 2 has an error that makes the match invalid. The score also shows in the list. Select an error to see it on the table. It runs only when you ask, says first roughly how much it will read, and uses the model chosen for the judge under **AI models**. It can be wrong, so check the card.
 
 - Playtests show everything. Those played before this version have no replay.
 - mage-bench games have no exile or library order, and a hand is only as recent as that player's last choice.
@@ -72,7 +72,7 @@ You can also upload a transcript yourself, without any transcript service. Keys 
 
 - Archidekt only lists public decks. Add unlisted ones by link, and private ones as text.
 - Your Archidekt collection must be public. It is read in full at most twice a day, which takes a few minutes.
-- The chat sends the deck, the cards it looks up and your messages to Anthropic, and reading a video game sends its transcript, and a full review by the judge the match, to the AI vendor you chose. Finished video games go to GitHub. Everything else stays on the PC.
+- The chat sends the deck, the cards it looks up and your messages to Anthropic, and reading a video game sends its transcript, and judging a match sends the match, to the AI vendor you chose. Finished video games go to GitHub. Everything else stays on the PC.
 - Win rates are compared with 25%, an even share in a 4-player game. Forge plays combo and control decks poorly, so compare decks with each other rather than reading the numbers as absolute strength.
 - Games over the time limit and failed games are left out of the win rate.
 
