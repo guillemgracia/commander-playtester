@@ -151,7 +151,7 @@ public final class Reasons {
                 Card c = (Card) field(self, "attacker");
                 if (!deciding.equals("attack") || c.getGame() != game || c.getController() != thinking) { return; }
                 Map<String, Object> f = new HashMap<>();
-                for (String k : List.of("canBeKilled", "canKillAll", "numberOfPossibleBlockers", "hasAttackEffect", "hasCombatEffect")) { f.put(k, field(self, k)); }
+                for (String k : List.of("canBeKilled", "canBeKilledByOne", "canKillAll", "numberOfPossibleBlockers", "hasAttackEffect", "hasCombatEffect")) { f.put(k, field(self, k)); }
                 synchronized (this) { fights.put(c.getId(), f); }
             }
             default -> {
@@ -333,7 +333,7 @@ public final class Reasons {
             }
         }
         if (sa.getApi() != ApiType.PermanentCreature && sa.getApi() != ApiType.PermanentNoncreature && sa.getApi() != ApiType.Attach) {
-            points(why, "What Forge has it down as: " + effect(sa) + ".");
+            points(why, "Forge's label for it: " + effect(sa) + ".");
         }
         List<Map<String, String>> others = others(p, sa);
         if (!others.isEmpty()) { why.put("others", others); }
@@ -487,6 +487,7 @@ public final class Reasons {
         Card next = Collections.min(rest, least ? by : by.reversed());
         String then = ", then " + next.getName() + " (" + score.applyAsInt(next) + ").";
         int own = score.applyAsInt(k.chosen);
+        if (own == score.applyAsInt(next)) { then = ", level with " + next.getName(); }
         return switch (k.how) {
             case "getBestRemovalTargetAI" -> name + " was the biggest threat" + of + " (" + own + " points)" + then;
             case "getBestLandToRemoveAI" -> name + " was the land most worth removing" + of + " (" + own + " points)" + then;
@@ -665,14 +666,18 @@ public final class Reasons {
             if (tried) { compared(why, null, going.isEmpty() ? "Not attacking" : "This attack"); points(why, "The rules it started from: " + plan); }
             else { why.put("text", plan); }
             List<Map<String, String>> stay = new ArrayList<>();
+            Map<List<String>, Integer> alike = new LinkedHashMap<>(); // [attacks or stays, name, reason] -> how many
             for (Card x : could) {
                 Map<String, Object> f = fights.get(x.getId());
-                if (going.contains(x.getId())) { if (f != null && !assault) { points(why, x.getName() + ": " + fight(f) + "."); } }
-                else {
-                    stay.add(other(x.getName(), free != null && !free.contains(x.getId()) ? "stays home as a blocker"
-                            : f != null ? "stays home: " + fight(f) : "stays home; Forge kept no reason"));
-                }
+                boolean goes = going.contains(x.getId());
+                if (goes && (f == null || assault)) { continue; }
+                alike.merge(List.of(goes ? "goes" : "stays", x.getName(), goes ? fight(f) : free != null && !free.contains(x.getId()) ? "stays home as a blocker"
+                        : f != null ? "stays home: " + fight(f) : "stays home; Forge kept no reason"), 1, Integer::sum);
             }
+            alike.forEach((k, n) -> {
+                String who = k.get(1) + (n > 1 ? " \u00d7" + n : "");
+                if (k.get(0).equals("goes")) { points(why, who + ": " + k.get(2) + "."); } else { stay.add(other(who, k.get(2))); }
+            });
             if (!stay.isEmpty()) {
                 List<Object> all = new ArrayList<>((List<?>) why.getOrDefault("others", List.of()));
                 all.addAll(stay.size() > MAX_OTHERS ? stay.subList(0, MAX_OTHERS) : stay);
@@ -687,7 +692,7 @@ public final class Reasons {
 
     private static String fight(Map<String, Object> f) {
         if ((Integer) f.get("numberOfPossibleBlockers") == 0) { return "nothing there can block it"; }
-        boolean dies = (Boolean) f.get("canBeKilled"), kills = (Boolean) f.get("canKillAll");
+        boolean dies = (Boolean) f.get("canBeKilled") || (Boolean) f.get("canBeKilledByOne"), kills = (Boolean) f.get("canKillAll");
         String s = dies ? kills ? "a block could kill it, but it kills any blocker" : "a block could kill it, and it does not beat every blocker"
                 : kills ? "it survives a block and kills any blocker" : "it survives a block";
         return s + ((Boolean) f.get("hasAttackEffect") ? ", and attacking has an extra effect" : "");
