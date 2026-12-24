@@ -1,0 +1,35 @@
+diff --git a/forge-ai/src/main/java/forge/ai/simulation/GameCopier.java b/forge-ai/src/main/java/forge/ai/simulation/GameCopier.java
+index bbca851b..7c0338cd 100644
+--- a/forge-ai/src/main/java/forge/ai/simulation/GameCopier.java
++++ b/forge-ai/src/main/java/forge/ai/simulation/GameCopier.java
+@@ -160,8 +160,10 @@ public class GameCopier {
+ 
+         for (Player origPlayer : playerMap.keySet()) {
+             Player newPlayer = playerMap.get(origPlayer);
+-            origPlayer.copyCommandersToSnapshot(newPlayer, gameObjectMap::map);
+-            origPlayer.copyEffectCardsToSnapshot(newPlayer, gameObjectMap::map);
++            // A player who lost the initiative still holds its effect card, and commander damage outlives a player who
++            // left the game. Such a card is not in the copy; both methods accept null for it, where find() would throw.
++            origPlayer.copyCommandersToSnapshot(newPlayer, cardMap::get);
++            origPlayer.copyEffectCardsToSnapshot(newPlayer, cardMap::get);
+             ((PlayerZoneBattlefield) newPlayer.getZone(ZoneType.Battlefield)).setTriggers(true);
+         }
+         newGame.getTriggerHandler().clearSuppression(TriggerType.ChangesZone);
+@@ -174,7 +176,7 @@ public class GameCopier {
+                         // Sometimes, a spell can "remember" a token card that's not in any zone
+                         // (and thus wouldn't have been copied) - for example Swords to Plowshares
+                         // remembering its target for LKI. Skip these to not crash in find().
+-                        if (o instanceof Card && ((Card)o).getZone() == null) {
++                        if (o instanceof Card && (((Card)o).getZone() == null || !cardMap.containsKey(o))) {
+                            continue;
+                         }
+                         // The same for an ability (a spell remembering itself or the ability that created it): the copy of
+@@ -569,7 +571,7 @@ public class GameCopier {
+ 
+         if (zone == ZoneType.Stack) {
+             newGame.getStackZone().add(newCard);
+-        } else {
++        } else if (zoneOwner != null) { // null: its player left the game, and the card with them
+             zoneOwner.getZone(zone).add(newCard);
+         }
+     }

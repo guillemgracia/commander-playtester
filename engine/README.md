@@ -33,6 +33,10 @@ A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` tru
 
 What a card does comes from Forge's card files, which we leave as they are. When the AI should play it can be adjusted in `hints.txt`, a text file with one hint per line; its first lines explain the settings. A change takes effect with the next image, and a line that can't be applied stops the build.
 
+## Patches to Forge
+
+`patches/` holds the few changes we make to Forge's own code. The Docker build downloads the original file, checks it, applies the patch and compiles it. `GameCopier.patch` keeps the look-ahead AI working after the initiative changes hands or a player leaves the game; without it every simulated turn can fail for the rest of that game.
+
 ## Recording choices
 
 The service keeps every choice of every game in `/data/records/`, about 40 KB per game, as training data. Deleting a game keeps its record. Set `RECORD=0` to turn this off.
