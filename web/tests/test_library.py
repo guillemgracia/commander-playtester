@@ -121,7 +121,7 @@ def test_judge_scores(web, lib):  # noqa: F811
     games = [g["id"] for g in run["game_list"]]
 
     def judged(match_id, score, created):
-        main.db.run("INSERT OR REPLACE INTO judgements(match_id,stamp,score,model,created,review) VALUES(?,?,?,?,?,?)", match_id, "x", score, "m", created, "{}")
+        main.db.run("INSERT OR REPLACE INTO judgements(match_id,stamp,score,model,created,review) VALUES(?,?,?,?,?,?)", match_id, "x", score, "rules 1", created, "{}")
     judged(f"forge:{games[0]}", 2, time.time())
     judged(f"forge:{games[1]}", 1, 5)               # about an older game that had the same id
     judged("mage:mage-bench-game_20260210_074307", 0, 5)
@@ -134,6 +134,10 @@ def test_judge_scores(web, lib):  # noqa: F811
     lib.sync()
     assert lib.one("SELECT score FROM judgements WHERE match_id LIKE ?", f"forge:{games[0]}-%")["score"] == 0
     main.db.run("DELETE FROM judgements")
+    lib.con.execute("UPDATE judgements SET model='an-ai', score=2 WHERE match_id LIKE ?", (f"forge:{games[0]}-%",))
+    lib.sync()                      # a score an AI gave stops counting, and is kept apart
+    assert f"forge:{games[0]}" in {r["app_id"] for r in lib.all("SELECT app_id FROM training")}
+    assert [r["score"] for r in lib.all("SELECT * FROM judgements_ai")] == [2]
 
 
 def test_videos_follow_their_file(web, lib):  # noqa: F811

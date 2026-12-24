@@ -45,7 +45,7 @@ library = Library(db, matches, engine, DATA / "matches.db")
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
 llm = LLM(db, agent)
 videos = Videos(db, DATA, llm)
-match_judge = Judge(db, matches, llm)
+match_judge = Judge(db, matches)
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 
@@ -56,6 +56,7 @@ async def lifespan(_):
     sync.start()
     videos.start()
     library.start()
+    match_judge.start()
     yield
 
 

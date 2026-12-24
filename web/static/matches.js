@@ -291,7 +291,7 @@ const Matches = (() => {
     const [hideRow] = tick2('Show hidden cards', hidden, on => { hidden = on; localStorage.hidden = on ? 'yes' : 'no'; draw(true); });
     const lines = states.map((s, n) => h('button', {class: s.frame.kind === 'turn' ? 'turn' : '', onclick: () => seek(n)}, s.frame.text)), log = h('div', {class: 'steps', 'aria-label': 'Every step'}, ...lines);
     let marked = null;
-    const verdict = Judge.mount(m.id, seats, lines, n => { run(false); seek(n); }, n => states[n]?.frame.turn);
+    const verdict = Judge.mount(m.id, r.frames, lines, n => { run(false); seek(n); });
     const root = h('div', {class: 'mv'}, h('header', {}, h('a', {href: '#/matches'}, 'All matches'), h('strong', {}, m.title || seats.join(', ')),
       m.url && /^https:\/\//.test(m.url) && h('a', {href: m.url, target: '_blank', rel: 'noreferrer'}, 'Source'), verdict.button),
       stage, h('aside', {}, big, log, verdict.panel),
