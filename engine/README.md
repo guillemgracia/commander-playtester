@@ -9,6 +9,8 @@ Plays 4-player Commander games headless with [Forge](https://github.com/Card-For
 | `src/engine.py` | HTTP service, game queue and worker pool; unfinished games restart after a reboot |
 | `src/make_pods.py`, `src/run_shard.sh` | Batch runs outside the container, used for the bake-off |
 | `src/ReplayWriter.java` | Writes a game down so it can be watched |
+| `src/Reasons.java` | Puts into words why Forge's AI made a play, attack or block |
+| `src/WeaveForge.java` | Build step that makes Forge's AI classes report their reasons |
 | `src/check_replay.py` | Plays a replay back and checks that it is consistent |
 | `src/check_records.py` | Checks recorded choices against `docs/decision-format.md` |
 | `src/smoke_test.py` | End-to-end check: `python3 src/smoke_test.py http://host:8081 <folder with .dck files>` |
@@ -59,6 +61,15 @@ The service keeps every choice of every game in `/data/records/`, about 40 KB pe
 
 Each game is also written as a replay, one frame per visible step, in the format of [docs/replay-format.md](docs/replay-format.md). Replays show every hand and library, so never train on them. `REPLAYS=0` turns them off.
 
+### Why the AI did it
+
+Frames carry a `why`. No language model is involved: Forge's AI computes a verdict for every card, scores for targets, facts about each fight and, with look-ahead, a score per trial run, and then throws them away. `WeaveForge` runs when the image is built and writes copies of those classes that hand the values to `Reasons`, which picks from fixed sentences. The copies go before Forge's jar on the class path. Two rules keep it honest:
+
+- It only uses values from the decision itself. It never asks Forge again and never draws a random number, so a seeded game plays out the same with and without it.
+- Where Forge keeps no reason, the text says so.
+
+After a Forge update the build fails if a method it listens to is gone; fix the list in `WeaveForge.java`.
+
 ## External AIs
 
 Any program can play a seat, in any language. Run it where the engine can reach it and list it in `EXTERNAL_AIS`:
@@ -80,7 +91,7 @@ The engine POSTs one JSON question per decision and waits up to 60 seconds. Ever
 | `attack` | `attackers` with their `can_attack`, `defenders` | `{"attacks": {"<attacker id>": "<defender id>"}}` |
 | `block` | `attackers`, `blockers` with their `can_block` | `{"blocks": {"<blocker id>": "<attacker id>"}}` |
 
-Each `play` option adds `source` (the card), `effects`, `used_this_turn` and `forge_would_play`. A play with exactly one target is offered once per legal `target`, so your AI picks it; `forge_would_play` marks the one Forge would aim at. Its answer may add `scores` (any JSON), which is kept in the record.
+Each `play` option adds `source` (the card), `effects`, `used_this_turn` and `forge_would_play`. A play with exactly one target is offered once per legal `target`, so your AI picks it; `forge_would_play` marks the one Forge would aim at. An answer to `play` may add `"why": "<your reason>"`, which the replay shows, and `scores` (any JSON), which is kept in the record.
 
 Answer `{"forge": true}` to leave a decision to Forge on purpose; it does not count as a fallback. Forge settles modes, payments, triggers and other targets, and offers plays with several targets only when it found some. If an answer is late, broken or illegal, Forge makes that decision. Each result reports `ai_decisions`, `ai_fallbacks` and `ai_problem` for the seat: with many fallbacks you are measuring Forge, not your AI.
 

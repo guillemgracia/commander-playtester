@@ -77,6 +77,7 @@ def test_matches_api(web, monkeypatch):  # noqa: F811
     assert [m["id"] for m in web.get("/api/matches?q=some+boss").json()["matches"]] == ["video:abc"]
     forge = web.get(f"/api/matches/forge:{game['id']}").json()
     assert forge["replay"]["frames"][1]["text"] == "Seat deck 0 casts it"
+    assert forge["replay"]["frames"][1]["why"] == {"text": "It beat Seat deck 1's best card", "others": [{"name": "Waiting", "why": "5 points behind Seat deck 0"}]}
     assert play_back(forge["replay"])[0]["1/exile"]
     assert play_back(web.get("/api/matches/video:abc").json()["replay"])
     for bad in ("video:nope", "video:..%2Fx", "forge:999999", "x"):

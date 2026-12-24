@@ -358,8 +358,14 @@ def from_forge(lines, names):
         raise ValueError("unknown replay version")
     seats = dict(zip(head["seats"], names))
     swap = re.compile("|".join(rf"\b{re.escape(s)}\b" for s in seats))
+    def named(x):
+        if isinstance(x, str):
+            return swap.sub(lambda m: seats[m[0]], x)
+        return [named(y) for y in x] if isinstance(x, list) else {k: named(v) for k, v in x.items()} if isinstance(x, dict) else x
     for f in lines[1:]:
-        f["text"] = swap.sub(lambda m: seats[m[0]], f.get("text") or "")
+        f["text"] = named(f.get("text") or "")
+        if "why" in f:
+            f["why"] = named(f["why"])
     return {"seats": names, "winner": head.get("winner"), "unknown": head.get("unknown") or [], "frames": lines[1:]}
 
 
