@@ -4,6 +4,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS decks(
@@ -124,6 +125,7 @@ class DB:
         self.con = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA journal_mode=WAL")
+        self.con.execute("PRAGMA synchronous=NORMAL")     # safe with WAL: a power cut can undo the last writes, not damage the file
         self.con.execute("PRAGMA foreign_keys=ON")
         old = self.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection'")
         if old:         # up to 2026-12 there was a single collection
@@ -142,6 +144,21 @@ class DB:
             self.run("UPDATE decks SET kind='pool' WHERE kind='edhrec' AND id IN (SELECT json_extract(s.value,'$.deck_id')"
                      " FROM games g JOIN runs r ON r.id=g.run_id, json_each(g.seats) s WHERE json_extract(r.opponents,'$.mode')='random')")
             self.set_setting("pool_split", True)
+
+    @contextmanager
+    def together(self):
+        """Everything written inside is kept, or none of it. Also much faster than many separate writes."""
+        with self.lock:
+            if self.con.in_transaction:     # part of a larger one
+                yield
+                return
+            self.con.execute("BEGIN")
+            try:
+                yield
+            except BaseException:
+                self.con.execute("ROLLBACK")
+                raise
+            self.con.execute("COMMIT")
 
     def all(self, sql, *args):
         with self.lock:
@@ -167,7 +184,7 @@ class DB:
         return json.loads(self.one("SELECT cards FROM snapshots WHERE hash=?", snapshot)["cards"])
 
     def save_cards(self, infos):
-        with self.lock:
+        with self.together():
             self.con.executemany("INSERT OR REPLACE INTO cards VALUES(?,?,?)",
                                  [(i["name"], i["name"].split(" // ")[0], json.dumps(i)) for i in infos])
 
@@ -191,7 +208,7 @@ class DB:
     def save_deck(self, deck, kind):
         """Insert or update a deck from an importer. Returns its id."""
         now = time.time()
-        with self.lock:
+        with self.together():
             # same hash means same cards, but categories and prices may have changed
             self.run("INSERT INTO snapshots VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET cards=excluded.cards",
                      deck["hash"], json.dumps(deck["cards"]), now)

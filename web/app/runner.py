@@ -140,7 +140,15 @@ class Runner:
         try:
             self.prepare(run)
         except dk.DeckError as e:
-            self.db.run("UPDATE runs SET status='failed', note=? WHERE id=? AND status='preparing'", str(e), run["id"])
+            self.fail(run, str(e))
+        except httpx.HTTPError:
+            raise               # the engine is away: this run waits for it
+        except Exception as e:
+            log.exception("run %s can't be prepared", run["id"])
+            self.fail(run, f"Something went wrong: {e!r}")      # or it would hold up every later run
+
+    def fail(self, run, why):
+        self.db.run("UPDATE runs SET status='failed', note=? WHERE id=? AND status='preparing'", why, run["id"])
 
     def examine(self, name, snapshot, timeout=60):
         """What the engine makes of a card list: (until, names Forge uses instead, cards it lacks, cards its AI plays
@@ -213,16 +221,17 @@ class Runner:
         chosen = [self.opponent_seat(i, run) for i in spec["deck_ids"]] if pool is None else None
 
         dealt = deal(rng, pool, run["games"]) if pool else None
-        for idx in range(run["games"]):
-            others = list(chosen) if chosen else dealt[idx]
-            position = idx % 4       # every seat equally often, so turn order evens out
-            seats = others[:position] + [hero_seat] + others[position:]
-            self.db.run("INSERT INTO games(run_id,idx,seed,hero,seats,status) VALUES(?,?,?,?,?,'waiting')",
-                        run["id"], idx, rng.randrange(1, 2**31), position, json.dumps(seats))
-        self.db.run("UPDATE runs SET status='running', note=? WHERE id=? AND status='preparing'", note, run["id"])
-        # stopped while it was being prepared
-        self.db.run("UPDATE games SET status='stopped' WHERE run_id=? AND status='waiting' AND "
-                    "(SELECT status FROM runs WHERE id=run_id)!='running'", run["id"])
+        with self.db.together():
+            if not self.db.one("SELECT 1 FROM runs WHERE id=? AND status='preparing'", run["id"]):
+                return              # stopped or deleted while it was being prepared
+            self.db.run("DELETE FROM games WHERE run_id=?", run["id"])      # left by an earlier try that was cut off
+            for idx in range(run["games"]):
+                others = list(chosen) if chosen else dealt[idx]
+                position = idx % 4       # every seat equally often, so turn order evens out
+                seats = others[:position] + [hero_seat] + others[position:]
+                self.db.run("INSERT INTO games(run_id,idx,seed,hero,seats,status) VALUES(?,?,?,?,?,'waiting')",
+                            run["id"], idx, rng.randrange(1, 2**31), position, json.dumps(seats))
+            self.db.run("UPDATE runs SET status='running', note=? WHERE id=?", note, run["id"])
 
     def opponent_seat(self, deck_id, run, strict=True):
         deck = self.db.one("SELECT * FROM decks WHERE id=?", deck_id)

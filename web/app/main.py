@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -91,6 +92,11 @@ async def deck_error(_, exc):
     return Response(json.dumps({"detail": str(exc)}), 400, media_type="application/json")
 
 
+@app.exception_handler(OverflowError)
+async def no_such_number(*_):
+    return Response('{"detail": "Not found"}', 404, media_type="application/json")     # an id too large for the database
+
+
 def need(row):
     if not row:
         raise HTTPException(404, "Not found")
@@ -103,11 +109,24 @@ def games_of(deck_id, snapshot=None):
     return db.all(sql + " AND r.snapshot=?", deck_id, snapshot) if snapshot else db.all(sql, deck_id)
 
 
+@lru_cache(maxsize=1000)
+def _score(deck_id, snapshot, _):
+    s = summarize(games_of(deck_id, snapshot))
+    return s["games"], s["win_rate"]
+
+
+def score(deck_id, snapshot):
+    """(games, win rate). The page asks every few seconds, so finished games are only read again when they changed."""
+    mark = db.one("SELECT COUNT(*) n, TOTAL(g.seed) seeds, TOTAL(g.status='done') done FROM games g JOIN runs r ON r.id=g.run_id"
+                  " WHERE r.deck_id=? AND r.snapshot=? AND g.status IN('done','failed')", deck_id, snapshot)
+    return _score(deck_id, snapshot, tuple(mark.values()))
+
+
 def public_deck(d):
     cards = db.cards(d["snapshot"])
     commanders = [c for c in cards if c["commander"]]
     identity = {x for c in commanders for x in c["colors"]}
-    s = summarize(games_of(d["id"], d["snapshot"]))
+    games, win_rate = score(d["id"], d["snapshot"])
     skill = runner.ability(d["name"], d["snapshot"])
     return {"ai": skill,       # how much of the deck the playtest AI can play
             **{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket", "my_bracket")},
@@ -117,7 +136,7 @@ def public_deck(d):
             "estimate": dk.estimate_bracket(cards),
             "game_changers": [c["name"] for c in cards if c.get("game_changer")],
             "problems": dk.problems(cards),
-            "games": s["games"], "win_rate": s["win_rate"]}
+            "games": games, "win_rate": win_rate}
 
 
 @app.get("/healthz")

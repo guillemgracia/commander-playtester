@@ -485,7 +485,7 @@ function route() {
   $('#main').scrollTop = 0; scrollTo(0, 0);
   Matches.route(location.hash);
   if (chatOpen) current ? pollChat() : toggleChat(false);
-  refresh(true).then(() => { if ((current || page) && innerWidth <= 760) $('#main').scrollIntoView(); });
+  refresh(true).then(() => { if ((current || page || Matches.open) && innerWidth <= 760) $('#main').scrollIntoView(); });
 }
 $('#dialog').addEventListener('close', () => { openRun = null; });
 $('#filter').addEventListener('input', drawSide);
