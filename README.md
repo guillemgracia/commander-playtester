@@ -37,15 +37,25 @@ Do not expose the port to the internet. Use it at home or over Tailscale.
 The chat runs on Claude Code inside the `web` container, limited to this app's own tools: it has no shell and no file access. It counts towards the same limits as your other Claude use, and the chat shows how full they are.
 
 1. On a computer with [Claude Code](https://code.claude.com/docs/en/setup), run `claude setup-token` and approve it in the browser.
-2. Copy the token it prints into the stack variable `CLAUDE_CODE_OAUTH_TOKEN` and redeploy. It lasts one year.
+2. Paste the token it prints into **Settings** in the app, or into the stack variable `CLAUDE_CODE_OAUTH_TOKEN` and redeploy. It lasts one year.
 
-The token gives access to your plan: keep it in Portainer only. Your plan is for your own use, so do not share the app with other people while it runs on it. For that, use an API key.
+The token gives access to your plan: keep it in Portainer or the app only. Your plan is for your own use, so do not share the app with other people while it runs on it. For that, use an API key.
+
+## Games from videos
+
+**Settings** in the app holds the YouTube channels, the keys and the limits for turning recorded games into data. You need:
+
+1. A key of at least one transcript service. Four are supported, each with a free allowance; the app moves to the next when one runs out. Don't add a payment method to those accounts, so they can't charge you.
+2. The Claude token of the deck chat. Reading one game uses far more of your plan than a chat question.
+3. For the upload, a GitHub [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only, with **Contents** set to read and write.
+
+You can also upload a transcript yourself, without any transcript service. Keys are kept in the `data` volume and never shown again. Anyone who can open the app can use them, so set `APP_PASSWORD` if others share your network. What the games contain is in [dataset/README.md](dataset/README.md#games-from-youtube).
 
 ## Notes
 
 - Archidekt only lists public decks. Add unlisted ones by link, and private ones as text.
 - Your Archidekt collection must be public. It is read in full at most twice a day, which takes a few minutes.
-- The chat sends the deck, the cards it looks up and your messages to Anthropic. Everything else stays on the PC.
+- The chat sends the deck, the cards it looks up and your messages to Anthropic, and reading a video game sends its transcript. Finished video games go to GitHub. Everything else stays on the PC.
 - Win rates are compared with 25%, an even share in a 4-player game. Forge plays combo and control decks poorly, so compare decks with each other rather than reading the numbers as absolute strength.
 - Games over the time limit and failed games are left out of the win rate.
 

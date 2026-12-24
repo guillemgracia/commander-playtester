@@ -85,6 +85,19 @@ CREATE TABLE IF NOT EXISTS messages(     -- append-only: the agent's history mus
   created REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_deck ON messages(deck_id, chat);
+CREATE TABLE IF NOT EXISTS videos(       -- transcripts of recorded games, see videos.py
+  id TEXT PRIMARY KEY,             -- YouTube's id, or upload-<hash>
+  title TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  published TEXT NOT NULL,
+  description TEXT NOT NULL,
+  url TEXT,
+  manual INTEGER NOT NULL,         -- added by the person
+  added REAL NOT NULL,
+  status TEXT NOT NULL,            -- waiting | working | verified | review | skipped | failed
+  note TEXT,
+  uploaded INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 """
 

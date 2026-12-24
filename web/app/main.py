@@ -21,6 +21,7 @@ from .db import DB
 from .runner import Engine, Runner
 from .stats import by_players, stand_ins, summarize
 from .sync import Sync
+from .videos import Videos, routes as video_routes
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -32,6 +33,7 @@ engine = Engine(os.environ.get("ENGINE_URL", "http://engine:8081"))
 runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S", "900")))
 sync = Sync(db, int(os.environ.get("SYNC_HOUR", "4")))
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or Path(os.environ.get("DB_PATH", "/data/playtester.db")).parent / "claude")
+videos = Videos(db, Path(os.environ.get("DB_PATH", "/data/playtester.db")).parent, agent)
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 
@@ -40,10 +42,12 @@ STATIC = Path(__file__).parent.parent / "static"
 async def lifespan(_):
     runner.start()
     sync.start()
+    videos.start()
     yield
 
 
 app = FastAPI(title="Commander playtester", lifespan=lifespan)
+app.include_router(video_routes(videos))
 
 
 @app.middleware("http")

@@ -18,30 +18,23 @@ What to know before training on mage-bench:
 
 ## Games from YouTube
 
-`video_games.py` reads the newest videos of the channels in `creators.txt` and, for each one:
+The app makes these (`web/app/videos.py`) and uploads them to `games/youtube/`, one JSON file per game. Everything is set in the app under **Settings**. For each video it:
 
-1. Gets the transcript from [transcriptapi.com](https://transcriptapi.com), the API of youtubetotranscript.com (the site itself blocks scripts).
-2. Deletes it if the video isn't a Commander game. Those videos are not read again.
+1. Gets the transcript from a transcript service, or takes the one you upload.
+2. Deletes it if the video isn't a Commander game.
 3. Has Claude reduce it to the plays, in its own words, using the Archidekt lists linked in the video's description.
 4. Checks every play against the decklists, the turn order and the eliminations. Without a decklist it checks that the card exists and fits the commander's colors.
 5. Adds tags: the decks with their commander, list and bracket, and the source. If the creator set no bracket on Archidekt, it is the lowest one that the deck's Game Changers allow, marked `estimated minimum`.
 
-Games that pass go to `games/youtube/`. The rest wait in `work/review/` with the reasons. `work/` also holds the full transcripts and stays on your PC: only the reduced games go to GitHub.
+Games that pass are uploaded. Doubtful ones wait in the app until you accept or remove them; accepted ones have `check.status` `accepted by hand`. Full transcripts stay on the PC, in the `data` volume.
 
-Setup, with Python 3.11 or later, in the repository folder:
+Each play has `turn` (every player's turn counts), `seat`, `action`, `cards`, `text`, `sure`, and:
 
-```
-pip install -r web/requirements.txt
-export TRANSCRIPT_API_KEY=...        # from transcriptapi.com: 1 credit per transcript, 100 free
-export CLAUDE_CODE_OAUTH_TOKEN=...   # the same token as the deck chat, or ANTHROPIC_API_KEY
-python dataset/video_games.py
-python dataset/video_games.py --push
-```
+- `changes`: cards that changed zone, as `{"seat", "card", "count", "from", "to", "token", "controller"}`. `seat` is the owner. Zones are `library`, `hand`, `stack`, `battlefield`, `graveyard`, `exile`, `command` and `none` (a token that appears or is gone). `card` is empty for cards nobody named.
+- `life`: new life totals that were said aloud.
+- `issues`: what failed the checks, if anything.
 
-In Windows PowerShell, write `$env:NAME = "..."` instead of `export NAME=...`.
+What to know before training on them:
 
-- Each run reads up to 10 videos (`--limit`). A channel's list holds its 15 newest videos.
-- An older video: `--video <link> --description "<Archidekt links>"`.
-- The checks catch wrong cards, players and order. They can't see plays that nobody said aloud, or hands.
-- These logs are not in the training format yet: they hold no board position or alternatives.
+- They hold only what was said aloud: no hands, no alternatives, and no normal draws. They are not in the choices format yet.
 - YouTube's terms restrict automatic collection and creators keep the rights to their videos, so ask them before you collect at scale, and keep this repository private.

@@ -6,6 +6,7 @@
 <title>Commander playtester</title>
 <link rel="icon" href="/static/icon.svg">
 <link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/settings.css">
 </head>
 <body>
 <aside id="side">
@@ -21,6 +22,7 @@
   <nav id="decks" aria-label="Decks"></nav>
   <footer>
     <button id="add">Add a deck</button>
+    <a id="settings" href="#/settings">Settings</a>
     <span id="collection" role="status"></span>
     <span id="engine" role="status"></span>
   </footer>
@@ -29,5 +31,6 @@
 <aside id="chat" aria-label="Deck chat" hidden></aside>
 <dialog id="dialog"></dialog>
 <script src="/static/app.js"></script>
+<script src="/static/settings.js"></script>
 </body>
 </html>
