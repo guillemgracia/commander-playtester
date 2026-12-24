@@ -16,7 +16,7 @@ const Judge = (() => {
       button.setAttribute('aria-expanded', String(on));
     }
     function item(x) {
-      const step = Math.max(0, frames.findIndex(f => f.play === x.play));
+      const step = Math.max(0, frames.findIndex(f => f.play >= x.play));
       lines[step]?.classList.add('flagged');
       return h('li', {class: 's' + x.severity}, h('button', {class: 'jstep', onclick: () => seek(step)},
         h('span', {}, x.sure ? (x.severity === 2 ? '2 · Big error' : '1 · Simple mistake') : 'Doubtful in the transcript, so not counted'), h('strong', {}, x.title),

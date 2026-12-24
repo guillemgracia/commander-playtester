@@ -24,6 +24,7 @@ from .judge import Judge, routes as judge_routes
 from .llm import LLM, routes as llm_routes
 from .matches import Matches
 from .library import Library, routes as library_routes
+from .rebuild import Rebuilder
 from .reviews import Reviews, routes as review_routes
 from .runner import Engine, Runner
 from .stats import by_players, stand_ins, summarize
@@ -47,7 +48,9 @@ matches.levels = library.levels
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
 llm = LLM(db, agent)
 videos = Videos(db, DATA, llm)
+matches.noted = lambda match_id: library.one("SELECT 1 FROM notes WHERE match_id=? AND step IS NOT NULL", match_id) is not None
 match_judge = Judge(db, matches)
+rebuilder = Rebuilder(matches, engine)
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 
@@ -59,6 +62,7 @@ async def lifespan(_):
     videos.start()
     library.start()
     match_judge.start()
+    rebuilder.start()
     yield
     videos.close()
 
@@ -491,9 +495,9 @@ def list_matches(q: str = "", source: str = "", offset: int = 0, limit: int = 40
 
 
 @app.get("/api/matches/{match_id}")
-def get_match(match_id: str):
+def get_match(match_id: str, told: bool = False):
     try:
-        return need(matches.get(match_id))
+        return need(matches.get(match_id, told))
     except (ValueError, KeyError, TypeError, AttributeError, OSError):
         logging.exception("match %s", match_id)
         raise HTTPException(422, "This match can't be read") from None

@@ -8,3 +8,4 @@
 p.aisum{margin:0 0 16px}
 @media(max-width:900px){.mv header{gap:8px}.mv header .jopen,.mv header .aopen,.mv header .ropen{padding:6px 9px;font-size:14px}.mv header a{font-size:14px;line-height:1.2}.mv.mv.playing{grid-template-columns:minmax(0,1fr)}
  .mv.playing aside{display:flex;grid-row:3/5;grid-column:1;border-left:0;border-top:1px solid var(--line);height:56vh;padding:0}.playing .zooms,.playing .controls{display:none}}
+@media(max-width:420px){.mv header{gap:5px;padding-inline:8px}}

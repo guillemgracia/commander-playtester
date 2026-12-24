@@ -38,6 +38,17 @@ class Engine:
             return f"The engine refused the game: {r.text[:300]}"
         r.raise_for_status()
 
+    def rebuild(self, game_id, body):
+        """Queues a video game for Forge to play from its list of plays. Returns why the engine refused it, or None."""
+        r = self.http.post("/rebuild", json={"id": game_id, **body})
+        if r.status_code == 400:
+            return f"The engine refused the game: {r.text[:300]}"
+        r.raise_for_status()
+
+    def rebuilt_record(self, game_id):
+        r = self.http.get(f"/games/{game_id}/record")
+        return r.content if r.status_code == 200 else None
+
     def get(self, game_id):
         r = self.http.get(f"/games/{game_id}")
         if r.status_code == 404:

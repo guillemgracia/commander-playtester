@@ -58,6 +58,11 @@ def replay_path(g):
     return os.path.join(DATA, "logs", g["key"] + ".replay.jsonl.gz")
 
 
+def rebuilt_path(g):
+    """The choices of a rebuilt video game. They are kept apart from the records of real playtests: hands in it are guesses."""
+    return os.path.join(DATA, "logs", g["key"] + ".jsonl.gz")
+
+
 def record_path(key):
     return os.path.join(DATA, "records", key + ".jsonl.gz")
 
@@ -135,6 +140,8 @@ class Worker(threading.Thread):
         try:
             if os.path.exists(log):
                 os.remove(log)
+            if "rebuild" in spec:
+                return self.rebuild(g, log)
             decks = [os.path.join(folder(g), f"{i}.dck") for i in range(4)]
             row = [g["key"], str(spec["seed"]), *decks, *(AIS[a]["brain"] for a in spec["ais"]), str(spec["timeout_s"]), ",".join(spec["ais"])]
             self.proc.stdin.write("\t".join(row) + "\n")
@@ -162,6 +169,23 @@ class Worker(threading.Thread):
         finally:
             with lock:
                 self.current = None
+
+
+    def rebuild(self, g, log):
+        self.proc.stdin.write("\t".join(["REBUILD", g["key"], str(g["spec"]["seed"]), os.path.join(folder(g), "script.json"), str(g["spec"]["timeout_s"])]) + "\n")
+        self.proc.stdin.flush()
+        self.wait_for(f"POD {g['key']} ")
+        report = os.path.join(DATA, "logs", g["key"] + ".rebuild.json")
+        if not os.path.exists(log) or not os.path.exists(report):
+            if games.get(g["id"]) is g:   # not cancelled
+                print(f"worker {self.n}: Forge stopped during a rebuild. Its last messages:\n" + "".join(self.errors), flush=True)
+            return update(g, status="failed", error="The Forge process stopped before the game was rebuilt.")
+        with open(report, encoding="utf-8") as f:
+            result = json.load(f)
+        os.remove(report)
+        if result["status"] == "error":
+            return update(g, status="failed", error=(parse_log.parse(log)["error"] or "Forge error").split("\n")[0])
+        update(g, status="done", result={**result, "forge_version": VERSION, "engine_revision": REVISION})
 
 
 workers = [Worker(i) for i in range(WORKERS)]
@@ -219,6 +243,27 @@ def spec_of(body):
             "names": [str(s.get("name", "")) for s in seats]}
 
 
+def script_of(body):
+    """A list of plays from a video, as docs/rebuild.md describes it: (spec, what Forge reads, decks)."""
+    seats = body["seats"]
+    if not isinstance(seats, list) or not 2 <= len(seats) <= 6:
+        raise ValueError("seats must hold 2 to 6 entries")
+    for s in seats:
+        if "[commander]" not in s["dck"].lower():
+            raise ValueError("every deck needs a [Commander] section")
+    if not isinstance(body["turns"], list) or not isinstance(body["out"], list) or not -1 <= int(body["winner"]) < len(seats):
+        raise ValueError("turns and out must be lists, and winner a seat or -1")
+    for t in body["turns"]:
+        if not -1 <= t["seat"] < len(seats) or any(not -1 <= p["seat"] < len(seats) for p in t["plays"]):
+            raise ValueError("a play names a seat that does not exist")
+    timeout = int(body.get("timeout_s", 300))
+    if not 10 <= timeout <= 7200:
+        raise ValueError("timeout_s must be between 10 and 7200")
+    script = {"seats": [{"name": str(s.get("name", "")), "deck": f"{i}.dck"} for i, s in enumerate(seats)],
+              "turns": body["turns"], "out": body["out"], "winner": int(body["winner"])}
+    return {"rebuild": True, "seed": int(body.get("seed", 1)), "timeout_s": timeout, "names": [s["name"] for s in script["seats"]]}, script
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -241,7 +286,7 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n))
 
     def game_path(self):
-        m = re.fullmatch(r"/games/([^/]+)(?:/(log|replay))?", self.path.split("?")[0])
+        m = re.fullmatch(r"/games/([^/]+)(?:/(log|replay|record))?", self.path.split("?")[0])
         return (unquote(m.group(1)), m.group(2)) if m else (None, None)
 
     def do_GET(self):
@@ -251,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200 if ready.is_set() else 503,
                               {"ok": ready.is_set(), "forge_version": VERSION, "ais": list(AIS),
                                "ai_details": [{k: a[k] for k in ("id", "label", "description")} for a in AIS.values()],
-                               "workers": WORKERS, "busy": busy, "replays": REPLAYS})
+                               "workers": WORKERS, "busy": busy, "replays": REPLAYS, "rebuilds": REPLAYS})
         if self.path == "/records":
             return self.reply(200, {"records": records()})
         m = re.fullmatch(r"/records/([0-9a-f]{32})", self.path)
@@ -270,6 +315,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "no replay"})
             with open(replay_path(g), "rb") as f:
                 return self.reply(200, f.read(), "application/gzip")
+        if part == "record":   # of a rebuilt game; those of playtests are under /records
+            if "rebuild" not in g["spec"] or g["status"] != "done" or not os.path.exists(rebuilt_path(g)):
+                return self.reply(404, {"error": "no record"})
+            with open(rebuilt_path(g), "rb") as f:
+                return self.reply(200, f.read(), "application/gzip")
         if part == "log":
             path = log_path(g)
             if not os.path.exists(path) or g["status"] not in ("done", "failed"):
@@ -284,9 +334,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not os.path.exists(CARDS):
                     return self.reply(503, {"error": "engine is still starting"})
                 return self.reply(200, check(b["dck"]))
-            if self.path != "/games":
+            if self.path not in ("/games", "/rebuild"):
                 return self.reply(404, {"error": "not found"})
-            gid, spec = str(b["id"]), spec_of(b)
+            gid, script = str(b["id"]), None
+            if self.path == "/games":
+                spec = spec_of(b)
+            else:
+                spec, script = script_of(b)
             if not gid:
                 raise ValueError("id must not be empty")
         except (ValueError, KeyError, TypeError, AttributeError) as e:
@@ -299,6 +353,9 @@ class Handler(BaseHTTPRequestHandler):
             for i, s in enumerate(b["seats"]):
                 with open(os.path.join(folder(g), f"{i}.dck"), "w", encoding="utf-8") as f:
                     f.write(s["dck"])
+            if script:
+                with open(os.path.join(folder(g), "script.json"), "w", encoding="utf-8") as f:
+                    json.dump(script, f)
             games[gid] = g
             save(g)
         jobs.put(g)
@@ -314,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                 if w.current is g and w.proc:
                     w.proc.kill()   # the worker starts a fresh one
             shutil.rmtree(folder(g), ignore_errors=True)
-        for path in (log_path(g), replay_path(g)):
+        for path in (log_path(g), replay_path(g), rebuilt_path(g)):
             if os.path.exists(path):
                 os.remove(path)
         self.reply(200, {"id": gid, "status": "cancelled"})

@@ -297,7 +297,7 @@ public final class ReplayWriter {
         f.put("kind", kind);
         f.put("text", words(kind, text, focus, table, cards));
         if (!focus.isEmpty()) { f.put("focus", focus); }
-        if (why != null) { f.put("why", why); }
+        if (why != null && Guide.of(game) == null) { f.put("why", why); }
         Map<String, Object> fresh = new LinkedHashMap<>();
         for (Map.Entry<String, Map<String, Object>> c : cards.entrySet()) {
             String now = c.getValue().toString();

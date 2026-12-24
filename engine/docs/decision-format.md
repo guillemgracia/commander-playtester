@@ -95,6 +95,7 @@ An outside player's `play` options carry more (see "External AIs" in the engine'
 A video rarely shows a hand or every legal play. Such records are still useful:
 
 - `options_complete`: `false` when `options` holds only the play that was made, or a guess at the rest. Models that compare options skip these; models that judge a position still use them.
+- `guessed`: `true` in a game rebuilt from a video when the list of plays did not say this choice, so Forge's AI made it up. Don't learn from these.
 - `unknown`: the parts of `state` that could not be seen, such as `["hand", "library_size"]`.
 - `confidence`: 0 to 1, for anything read by speech or image recognition.
 - `at_seconds`: position in the video, so a person can check it.

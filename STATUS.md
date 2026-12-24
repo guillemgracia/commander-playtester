@@ -20,6 +20,7 @@ Everything is in a testing phase. The match database format, the judge and the p
 | Training data | Every match in one database, `matches.db`, which you can download. A deleted playtest stays in it |
 | Deck chat and suggestions | A Claude chat per deck that sees the deck, its playtests and your collection, and writes suggestions you accept or dismiss |
 | Video games | Turns the transcript of a recorded game into a checked list of plays, with the AI vendor you choose. Works through whole YouTube channels by itself, from their first game to today, and then looks for new videos every day. Can be paused and stopped, and shows how far each video is. The judge sends what breaks the rules or seems to be missing back to the AI, which corrects it with words of the transcript as proof |
+| Rebuilt video games | Forge's rules engine plays every checked video game again from its list of plays, and fills in triggers, the stack, combat and mana. The replay then shows that game, with a panel that says what was guessed or corrected, and a switch to the plain list of plays. No AI chooses the plays |
 | Settings | In the app or in `docker-compose.yml`. Keys only as variables in Portainer |
 
 An LLM is used in two places only: the deck chat with its suggestions, and reading transcripts.
@@ -58,6 +59,7 @@ Each push to `main` runs the tests and then publishes both images.
 - **Bracket 5.** No random opponents: no cEDH average deck is fully playable by the AI.
 - **Judge.** Forge only allows legal plays, so playtests always score 0: that means legal, not well played. In video games it cannot check targets, colors of mana, triggers or blocks.
 - **AI play mark.** A likely reason, not proof. Its limits were set on 20 games of one deck, the same ones it was compared with, so expect it to be less exact on other decks. It doesn't check attacks, targets, mulligans or most abilities, and can't read games recorded before 2026-12-24 15:07 UTC.
+- **Rebuilt video games.** Hands and libraries are guesses, and so are targets, blocks and lands that nobody mentions. It was measured on 5 Forge games turned into lists, see [engine/docs/rebuild.md](engine/docs/rebuild.md), and never on a real video.
 - **Only tested against stand-ins.** The deck chat, reading a video, the transcript services, the AI vendors and the upload to GitHub were built and tested without real accounts, so the first real use is also their first real test.
 - **Pasted decks.** A pasted deck with the same name as an earlier one becomes a new version of it.
 - **Older playtests.** Games from before a feature existed lack its data, such as replays, the AI's reasons or the fuller match records.

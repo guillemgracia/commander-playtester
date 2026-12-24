@@ -373,6 +373,35 @@ def from_forge(lines, names):
 
 # ---------- the list
 
+def from_rebuild(shown, info, game):
+    """A rebuilt game: what the hands and libraries hold is a guess, and the steps say which play of the list they belong to."""
+    step = {p["frame"]: p["index"] for p in reversed(info["report"]["plays"]) if p.get("frame") is not None}
+    play = None
+    for n, f in enumerate(shown["frames"]):
+        play = step.get(n, play)
+        if play is not None:
+            f["play"] = play
+    w = game.get("winner")
+    return {**shown, "unknown": ["hand", "library"], "winner": info["seats"].index(w) if w in info["seats"] else None}
+
+
+def summary(info, game):
+    """What to tell people about a rebuilt game: the plays that did not go as the list says, and how much was guessed."""
+    report, plays, seats = info["report"], game["plays"], info["seats"]
+
+    def names(text):
+        return re.sub(r"\bSeat(\d)\b", lambda m: seats[int(m[1]) - 1] if int(m[1]) <= len(seats) else m[0], text)
+    states = {}
+    for p in report["plays"]:       # a play that casts two spells is two steps
+        if p["state"] != "played" or p["index"] not in states:
+            states[p["index"]] = p["state"]
+    return {"told": False, "plays": len(states), "fits": sum(s in ("played", "told") for s in states.values()), "failed": sum(s == "failed" for s in states.values()),
+            "notes": [{"play": p["index"], "turn": plays[p["index"]]["turn"], "text": plays[p["index"]]["text"], "failed": p["state"] == "failed",
+                       "notes": [names(n) for n in p["notes"]]} for p in report["plays"] if p.get("notes")],
+            "remarks": [names(r) for r in report["remarks"]], "guesses": report["guesses"], "corrections": report["corrections"],
+            "unlisted": [n for n in seats if n not in info["listed"]], "timed_out": report["status"] == "timeout"}
+
+
 def read_lines(path):
     with gzip.open(path, "rb") as f:
         raw = f.read(MAX_REPLAY + 1)
@@ -412,6 +441,8 @@ class Matches:
     def __init__(self, db, data, library, look_up=lambda names: None):
         self.db, self.look_up = db, look_up
         self.videos, self.replays, self.library = Path(data) / "matches", Path(data) / "replays", Path(library)
+        self.rebuilds = Path(data) / "rebuilt"
+        self.noted = lambda match_id: False     # whether somebody wrote notes about its steps
         self.levels = dict              # how well the AI played, by "forge:<game>-<seed>"; the training database knows
         self.commanders = lru_cache(maxsize=5000)(self._commanders)      # a card list never changes, and reading thousands is slow
 
@@ -425,6 +456,32 @@ class Matches:
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(raw)
         os.replace(tmp, path)
+
+    # Video games that Forge played again from their list of plays, see rebuild.py: what came of it, the replay and the choices
+    def rebuilt(self, key):
+        """What is known about the rebuilt game, or None when it wasn't tried."""
+        path = self.rebuilds / f"{key}.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+    def rebuilt_path(self, key, kind="replay"):
+        return self.rebuilds / f"{key}.{kind}.jsonl.gz"
+
+    def keep_rebuilt(self, key, info, replay, record):
+        self.rebuilds.mkdir(parents=True, exist_ok=True)
+        for raw, path in ((replay, self.rebuilt_path(key)), (record, self.rebuilt_path(key, "record")), (json.dumps(info, ensure_ascii=False).encode(), self.rebuilds / f"{key}.json")):
+            if raw is None:
+                path.unlink(missing_ok=True)
+                continue
+            part = path.with_suffix(".part")
+            part.write_bytes(raw)
+            os.replace(part, path)
+
+    def drop_rebuilt(self, keep):
+        """Removes the rebuilt games whose video game is gone."""
+        for path in self.rebuilds.glob("*.json"):
+            if path.stem not in keep:
+                for p in (path, self.rebuilt_path(path.stem), self.rebuilt_path(path.stem, "record")):
+                    p.unlink(missing_ok=True)
 
     def forget(self, games):
         for g in games:
@@ -498,8 +555,8 @@ class Matches:
             return None
         return row["score"]
 
-    def get(self, match_id):
-        """The match with its replay, or None."""
+    def get(self, match_id, told=False):
+        """The match with its replay, or None. A video game that Forge has rebuilt comes that way, unless `told` asks for the plain list of plays."""
         source, _, key = match_id.partition(":")
         if not re.fullmatch(r"[\w.-]+", key):
             return None
@@ -515,12 +572,20 @@ class Matches:
         if source == "video" and (path := self.videos / f"{key}.json").exists():
             stamp = path.stat().st_mtime_ns
             game = _video(str(path), stamp)
+            info = self.rebuilt(key)
+            ready = bool(info) and info["stamp"] == stamp and not info["error"] and self.rebuilt_path(key).exists()
+            if ready and not told:
+                row = _video_row(str(path), stamp)
+                players = {p["name"]: p for p in row["players"]}
+                shown = from_forge(read_lines(self.rebuilt_path(key)), info["seats"])
+                return {**row, "players": [players[n] for n in info["seats"]], "replay": from_rebuild(shown, info, game), "rebuild": summary(info, game)}
             names = {c for d in game["tags"]["decks"] for c in d["commander"]} | {c for p in game["plays"] for c in p["cards"]}
             known = {n: self.db.card(n) for n in names}
             if missing := [n for n, c in known.items() if not c]:
                 self.look_up(missing)       # card types decide where a spell ends up
                 known.update({n: self.db.card(n) for n in missing})
-            return {**_video_row(str(path), stamp), "replay": from_plays(game, {n: c["type_line"] for n, c in known.items() if c})}
+            return {**_video_row(str(path), stamp), "replay": from_plays(game, {n: c["type_line"] for n, c in known.items() if c}),
+                    "rebuild": {"told": True} if ready else None}
         return None
 
 

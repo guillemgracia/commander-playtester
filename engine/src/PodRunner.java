@@ -1,4 +1,5 @@
 import com.google.common.eventbus.Subscribe;
+import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -31,6 +32,8 @@ import java.util.zip.GZIPOutputStream;
  *   PodRunner <pods.tsv | -> <outDir> <profileDir> <timeoutSeconds> [cardNamesFile]
  * Each input line: podId, seed, four deck paths, four brains, optional timeout. "-" reads lines from stdin.
  * With "check-hints" as the first argument it only checks hints.txt, and fails when a line is wrong.
+ * A line "REBUILD", podId, seed, script.json, timeout plays a written list of plays instead, see Guide and docs/rebuild.md;
+ * it also writes <podId>.rebuild.json.
  * Finished pods are skipped, so a run can resume. cardNamesFile receives every card name Forge supports.
  *
  * Brains: heuristic (Forge's rule-based AI), mc (Flat Monte Carlo, Default profile), mc:<Profile>,
@@ -65,10 +68,14 @@ public class PodRunner {
         for (String line; (line = in.readLine()) != null; ) {
             if (line.isBlank()) { continue; }
             String[] f = line.split("\t");
+            if (f[0].equals("REBUILD")) {
+                if (!rebuild(f[1], Long.parseLong(f[2]), Paths.get(f[3]), out, Integer.parseInt(f[4]))) { System.exit(EXIT_STUCK); }
+                continue;
+            }
             if (f.length > 10) { timeout = Integer.parseInt(f[10]); }
             Path dest = out.resolve(f[0] + ".log.gz");
             if (Files.exists(dest)) { continue; }
-            boolean stopped = play(f, dest, timeout);
+            boolean stopped = play(f[0], Long.parseLong(f[1]), Arrays.copyOfRange(f, 2, 6), Arrays.copyOfRange(f, 6, 10), f.length > 11 ? f[11].split(",") : null, dest, timeout, null);
             if (!stopped) { System.exit(EXIT_STUCK); }
         }
         System.exit(0);
@@ -120,8 +127,32 @@ public class PodRunner {
         return p;
     }
 
-    static boolean play(String[] f, Path dest, int timeout) throws Exception {
-        long seed = Long.parseLong(f[1]);
+    /** How often a rebuilt game may start again after it found lands that nobody mentioned. */
+    private static final int MAX_ATTEMPTS = 40;
+
+    /** Plays the list of plays in a file. Each attempt takes seconds, because Forge's AI has next to nothing to think about. */
+    static boolean rebuild(String id, long seed, Path file, Path out, int timeout) throws Exception {
+        JsonObject script = new Gson().fromJson(Files.readString(file), JsonObject.class);
+        JsonArray seats = script.getAsJsonArray("seats");
+        String[] decks = new String[seats.size()], brains = new String[seats.size()], ais = new String[seats.size()];
+        for (int i = 0; i < decks.length; i++) {
+            decks[i] = file.resolveSibling(seats.get(i).getAsJsonObject().get("deck").getAsString()).toString();
+            brains[i] = "heuristic";
+            ais[i] = "human";
+        }
+        Map<Integer, TreeSet<Integer>> lands = new TreeMap<>();
+        Set<Integer> neededBy = new TreeSet<>();
+        long now = System.nanoTime(), end = now + timeout * 1_000_000_000L, half = now + timeout * 500_000_000L;
+        for (int n = 1; ; n++) {
+            Guide guide = new Guide(script, lands, neededBy, n < MAX_ATTEMPTS && System.nanoTime() < half);
+            int left = (int) Math.max(5, (end - System.nanoTime()) / 1_000_000_000L);
+            boolean stopped = play(id, seed, decks, brains, ais, out.resolve(id + ".log.gz"), left, guide);
+            if (!stopped || !guide.again) { return stopped; }
+        }
+    }
+
+    /** guide: the list of plays to follow, or null for a game in which the AIs decide. */
+    static boolean play(String id, long seed, String[] decks, String[] brains, String[] ais, Path dest, int timeout, Guide guide) throws Exception {
         GameRules rules = new GameRules(GameType.Commander);
         rules.setAppliedVariants(EnumSet.of(GameType.Commander));
         rules.setGamesPerMatch(1);
@@ -131,22 +162,28 @@ public class PodRunner {
         List<String> records = RECORD ? new ArrayList<>() : null;
         JsonArray seats = new JsonArray();
         MyRandom.setRandom(new Random(seed));
-        for (int i = 0; i < 4; i++) {
-            Deck deck = DeckSerializer.fromFile(new File(f[2 + i]));
-            if (deck == null) { throw new IOException("Cannot load deck " + f[2 + i]); }
+        for (int i = 0; i < decks.length; i++) {
+            Deck deck = DeckSerializer.fromFile(new File(decks[i]));
+            if (deck == null) { throw new IOException("Cannot load deck " + decks[i]); }
             RegisteredPlayer rp = RegisteredPlayer.forCommander(deck);
-            rp.setPlayer(brain("Seat" + (i + 1), f[6 + i], f[0], records));
-            mc |= f[6 + i].startsWith("mc");
+            if (guide != null) {
+                SeatPlayer s = new SeatPlayer("Seat" + (i + 1), null, id, records);
+                s.setAiProfile("Heuristic");
+                s.guide = guide;
+                rp.setPlayer(s);
+            } else { rp.setPlayer(brain("Seat" + (i + 1), brains[i], id, records)); }
+            mc |= brains[i].startsWith("mc");
             players.add(rp);
             StringBuilder cmd = new StringBuilder();
             for (PaperCard c : deck.getCommanders()) { cmd.append(cmd.length() > 0 ? " // " : "").append(c.getName()); }
             int cards = deck.getMain().countAll() + deck.getCommanders().size();
-            if (RECORD) { seats.add(seatInfo("Seat" + (i + 1), f[6 + i], f.length > 11 ? f[11].split(",")[i] : f[6 + i], deck)); }
-            row(body, "SEAT", "Seat" + (i + 1), f[6 + i], deck.getName(), cmd.toString(), String.valueOf(cards));
+            if (RECORD) { seats.add(seatInfo("Seat" + (i + 1), guide != null ? "human" : brains[i], ais == null ? brains[i] : ais[i], deck)); }
+            row(body, "SEAT", "Seat" + (i + 1), guide != null ? "human" : brains[i], deck.getName(), cmd.toString(), String.valueOf(cards));
         }
         Match match = new Match(rules, players, "Pod");
         Game game = match.createGame();
         game.setNoGUIUser();
+        if (guide != null) { guide.lead(game); }
         game.AI_FLAT_MONTE_CARLO = mc; // seats opt out through their profile's FLAT_MC_ENABLED
         List<String> snaps = new ArrayList<>();
         game.subscribeToEvents(new Object() {
@@ -179,6 +216,7 @@ public class PodRunner {
         long wall = (System.nanoTime() - t0) / 1_000_000, cpu = (os.getProcessCpuTime() - cpu0) / 1_000_000;
         boolean stopped = ex.awaitTermination(20, TimeUnit.SECONDS);
         Reasons.watch(null);
+        if (guide != null && guide.again && status.equals("ok") && stopped) { return true; }
 
         String winner = "";
         GameOutcome o = game.getOutcome();
@@ -194,18 +232,19 @@ public class PodRunner {
         for (GameLogEntry l : log) { row(body, l.type().name(), l.message()); }
 
         StringBuilder all = new StringBuilder();
-        row(all, "META", f[0], f[1], status, winner, String.valueOf(game.getPhaseHandler().getTurn()), String.valueOf(wall), String.valueOf(cpu));
+        row(all, "META", id, String.valueOf(seed), status, winner, String.valueOf(game.getPhaseHandler().getTurn()), String.valueOf(wall), String.valueOf(cpu));
         all.append(body);
         Path tmp = dest.resolveSibling(dest.getFileName() + ".tmp");
         try (Writer w = new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(tmp)), StandardCharsets.UTF_8)) { w.append(all); }
-        if (RECORD) { writeRecords(dest.resolveSibling(f[0] + ".jsonl.gz"), f[0], seats, winner, game, status, records, players); }
+        if (RECORD) { writeRecords(dest.resolveSibling(id + ".jsonl.gz"), id, seats, winner, game, status, records, players); }
         if (replay != null) {
-            replay.write(dest.resolveSibling(f[0] + ".replay.jsonl.gz"), winner, game.getPhaseHandler().getTurn());
-            if (replay.problem != null) { System.out.println("REPLAY " + f[0] + " stopped: " + replay.problem); }
-            if (reasons.problem != null) { System.out.println("REASONS " + f[0] + " stopped: " + reasons.problem); }
+            replay.write(dest.resolveSibling(id + ".replay.jsonl.gz"), winner, game.getPhaseHandler().getTurn());
+            if (replay.problem != null) { System.out.println("REPLAY " + id + " stopped: " + replay.problem); }
+            if (reasons.problem != null) { System.out.println("REASONS " + id + " stopped: " + reasons.problem); }
         }
+        if (guide != null) { Files.writeString(dest.resolveSibling(id + ".rebuild.json"), guide.report(status).toString()); }
         Files.move(tmp, dest, StandardCopyOption.ATOMIC_MOVE);
-        System.out.printf("POD %s %s winner=%s turn=%d wall=%dms cpu=%dms%n", f[0], status, winner, game.getPhaseHandler().getTurn(), wall, cpu);
+        System.out.printf("POD %s %s winner=%s turn=%d wall=%dms cpu=%dms%n", id, status, winner, game.getPhaseHandler().getTurn(), wall, cpu);
         return stopped;
     }
 
@@ -232,7 +271,7 @@ public class PodRunner {
         o.addProperty("type", "game");
         o.addProperty("v", 1);
         o.addProperty("id", id);
-        o.addProperty("source", "forge");
+        o.addProperty("source", players.get(0).getPlayer() instanceof SeatPlayer s && s.guide != null ? "video" : "forge");
         o.addProperty("format", "commander");
         o.add("seats", seats);
         o.addProperty("winner", winner.isEmpty() ? null : winner);

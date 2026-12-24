@@ -49,11 +49,12 @@ const Matches = (() => {
   }
 
   // ---------- the table
-  async function watch(id) {
+  async function watch(id, told) {
     const mine = ++asked;
+    player?.stop(); player = null;
     $('#main').replaceChildren(h('p', {class: 'dim'}, 'Setting up the table…'));
     let m;
-    try { m = await api('/matches/' + encodeURIComponent(id)); }
+    try { m = await api('/matches/' + encodeURIComponent(id) + (told ? '?told=true' : '')); }
     catch (e) { if (mine === asked) $('#main').replaceChildren(h('p', {class: 'bad'}, e.message), h('a', {href: '#/matches'}, 'All matches')); return; }
     if (mine === asked) player = table(m);
   }
@@ -333,7 +334,8 @@ const Matches = (() => {
     resize.observe(stage);
     draw(true); whole();
     const played = m.source === 'forge' && Misplays.mount(m, root, lines, n => { run(false); seek(n); });
-    Review.mount(m, root, () => at, n => { run(false); seek(n); });
+    if (m.rebuild) Rebuild.mount(m, root, r.frames, n => { run(false); seek(n); }, told => watch(m.id, told));
+    if (!m.rebuild?.told) Review.mount(m, root, () => at, n => { run(false); seek(n); });
 
     // ----- pictures: the server looks up new names in the background
     (async () => {

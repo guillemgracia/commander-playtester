@@ -39,6 +39,7 @@ final class SeatPlayer extends LobbyPlayerAi {
     private final List<String> records; // null: not recorded
     int asked, fellBack;
     int unrecorded;
+    Guide guide; // the list of plays this game follows, if any
     private int failures;
     String lastProblem = "";
 
@@ -65,6 +66,12 @@ final class SeatPlayer extends LobbyPlayerAi {
         q.put("frame", ReplayWriter.lastFrame(me.getGame()));
         q.put("state", TableState.of(me));
         q.putAll(extra);
+        Guide guide = Guide.of(me.getGame());
+        if (guide != null) { // the hands are guesses, see docs/rebuild.md
+            q.put("unknown", List.of("hand", "library_size"));
+            q.put("options_complete", false);
+            guide.told = false;
+        }
         return q;
     }
 
@@ -89,6 +96,7 @@ final class SeatPlayer extends LobbyPlayerAi {
         o.putAll(question);
         o.put("chosen", chosen);
         if (scores != null) { o.put("scores", scores); }
+        if (guide != null) { o.put("guessed", !guide.told); }
         records.add(GSON.toJson(o));
     }
 
@@ -240,6 +248,8 @@ final class SeatPlayer extends LobbyPlayerAi {
             Game g = player.getGame();
             int now = g.getPhaseHandler().getTurn();
             if (now != turn) { turn = now; plays = 0; usedThisTurn.clear(); }
+            Guide guide = guide();
+            if (guide != null) { return guided(guide); }
             if (plays >= (seat.isRemote() ? MAX_COMBO_PLAYS_PER_TURN : MAX_PLAYS_PER_TURN)) { return null; }
             List<Map<String, Object>> options = new ArrayList<>();
             List<Play> legal = thinking(() -> options(g, options));
@@ -275,6 +285,18 @@ final class SeatPlayer extends LobbyPlayerAi {
             aimedAt(options.get(took), forge.get(0)); // Forge may have aimed it anew since the options were listed
             seat.record(q, took);
             return forge;
+        }
+
+        /** The next play of the list this game follows. Passes are not written down: nobody saw the other options. */
+        private List<SpellAbility> guided(Guide guide) {
+            SpellAbility sa = guide.next(player);
+            if (sa == null) { return null; }
+            if (seat.records()) {
+                Map<String, Object> q = question("play", player, Map.of("options", List.of(Map.of("id", 0, "text", "Pass"), option(1, sa))));
+                guide.told = true;
+                seat.record(q, 1);
+            }
+            return new ArrayList<>(List.of(sa));
         }
 
         /** One option. target: what the outside player aims at, instead of Forge. combo: the targets of a combo step. */

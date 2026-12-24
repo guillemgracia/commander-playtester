@@ -1,5 +1,4 @@
 import com.google.common.collect.ListMultimap;
-import forge.ai.PlayerControllerAi;
 import forge.card.ColorSet;
 import forge.card.MagicColor;
 import forge.game.*;
@@ -20,7 +19,7 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
  * yes or no, discards, sacrifices, scry and so on. Forge's AI makes them; this class only writes down what was offered
  * and what was picked. An error while writing drops that one line, never the game.
  */
-abstract class RecordingController extends PlayerControllerAi {
+abstract class RecordingController extends GuidedController {
     private static final Map<String, Object> NOTHING = Map.of();
 
     protected final SeatPlayer seat;

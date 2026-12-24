@@ -8,6 +8,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 GAMES, RECORDS = {}, {}
+RECORDS_OF_VIDEOS = gzip.compress(b'{"type": "game"}')
 UNKNOWN = {"Card Forge Lacks"}
 WEAK = {"Ghostway"}
 
@@ -58,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            return self.send(200, {"ok": True, "forge_version": "fake", "ais": ["heuristic", "mc"], "workers": 4,
+            return self.send(200, {"ok": True, "forge_version": "fake", "ais": ["heuristic", "mc"], "workers": 4, "rebuilds": True,
                                    "ai_details": [{"id": "heuristic", "label": "Forge standard", "description": "Fast."},
                                                   {"id": "mc", "label": "Forge look-ahead", "description": "Slower."}]})
         if self.path == "/records":
@@ -72,6 +73,8 @@ class Handler(BaseHTTPRequestHandler):
         g = GAMES[gid]
         if self.path.endswith("/log"):
             return self.send(200, f"Fake game {gid}\nTurn 1: ...", "text/plain")
+        if self.path.endswith("/record"):
+            return self.send(200, RECORDS_OF_VIDEOS, "application/gzip")
         if self.path.endswith("/replay"):
             return self.send(200, g["replay"], "application/gzip")
         if time.time() < g["ends"]:
@@ -83,6 +86,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/check":
             names = re.findall(r"^\d+ (.+)$", body["dck"], re.M)
             return self.send(200, {"unsupported": [n for n in names if n in UNKNOWN], "weak": [n for n in names if n in WEAK]})
+        if self.path == "/rebuild":
+            plays = [p for t in body["turns"] for p in t["plays"]]
+            GAMES[body["id"]] = {"ends": 0, "replay": replay(body["seats"][0]["dck"]), "body": body, "result": {
+                "status": "ok", "remarks": ["Seat2 is out in turn 2 of the list, but still had 31 life in the rebuilt game."],
+                "plays": [{"index": p["index"], "state": "adjusted", "frame": min(i + 1, 3), "notes": ["Seat1 had no mana for it."]} for i, p in enumerate(plays)],
+                "guesses": {"lands": 1, "targets": 0, "cards_placed": 2, "turns_added": 0, "without_mana": 0}, "corrections": {"life": 1, "cards": 0}}}
+            return self.send(202, {})
         rng = random.Random(body["seed"])
         GAMES[body["id"]] = {"ends": time.time() + 0.2, "replay": replay(body["seats"][0]["dck"]), "result": {
             "winner": rng.choice([0, 1, 2, 3, 3, None]), "turns": rng.randint(6, 16), "duration_s": 41.0,
