@@ -12,14 +12,14 @@ GitHub builds both images on every push to `main` and stores them in GitHub's re
 1. On GitHub, create a [classic token](https://github.com/settings/tokens/new?scopes=repo,read:packages&description=Portainer) with `repo` and `read:packages`.
 2. In Portainer, go to **Registries > Add registry > Custom**. URL `ghcr.io`, authentication on, your GitHub username and the token.
 3. Go to **Stacks > Add stack > Repository**. Repository URL `https://github.com/guillemgracia/commander-playtester`, reference `refs/heads/main`, compose path `docker-compose.yml`, authentication on, same username and token.
-4. Set environment variables if you want something other than the defaults, then deploy.
-5. Open `http://<the PC>:8080`.
+4. Set environment variables if you want something other than the defaults, then deploy. If port 8080 is already in use on the PC, set `PORT` to a free one, such as `8090`. Otherwise neither container starts.
+5. Open `http://<the PC>:8080`, or the port you set. The engine loads all cards first, so it can show "starting" for a minute or two.
 
 To update, open the stack and choose **Pull and redeploy** with **Re-pull image** on.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PORT` | `8080` | Port on the PC |
+| `PORT` | `8080` | Port on the PC, must be free |
 | `ARCHIDEKT_USER` | `guillemgraciasola` | Whose public decks to load on first start |
 | `APP_PASSWORD` | empty | If set, the browser asks for it (any username) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | empty | Turns on the deck chat with your own Claude plan, see below |
