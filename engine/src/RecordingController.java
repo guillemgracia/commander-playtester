@@ -263,6 +263,28 @@ abstract class RecordingController extends PlayerControllerAi {
         return out;
     }
 
+    // ---- cards shown to this player
+
+    @Override
+    public void reveal(CardCollectionView cards, ZoneType zone, Player owner, String message, boolean suffix) {
+        super.reveal(cards, zone, owner, message, suffix);
+        if (imagined()) { return; }
+        List<Integer> ids = new ArrayList<>();
+        for (Card c : cards) { ids.add(c.getId()); }
+        ReplayWriter.revealed(player.getGame(), player, owner, zone, ids);
+    }
+
+    @Override
+    public void reveal(List<CardView> cards, ZoneType zone, PlayerView owner, String message, boolean suffix) {
+        super.reveal(cards, zone, owner, message, suffix);
+        if (imagined()) { return; }
+        List<Integer> ids = new ArrayList<>();
+        for (CardView c : cards) { ids.add(c.getId()); }
+        Player whose = null;
+        for (Player p : player.getGame().getRegisteredPlayers()) { if (owner != null && p.getId() == owner.getId()) { whose = p; } }
+        ReplayWriter.revealed(player.getGame(), player, whose, zone, ids);
+    }
+
     // ---- the rest, one method per question Forge asks
 
     @Override

@@ -56,12 +56,15 @@ What the web app's table view plays back. One gzipped JSON Lines file per game: 
 | `sacrifice` | `card` |
 | `coin`, `dice` | `seat`, `result`; `sides`, `results` |
 | `shuffle`, `scry`, `surveil` | `seat`, and how many cards went where |
+| `reveal` | `seats` (who was shown the cards), `owner`, `zone`, `cards`: a revealed hand, a tutor's pick, the cards a player looks at or searches through |
 | `choice` | `seat`, `card_name`, `chosen` (a mode), `random` |
 | `control` | `seat`, `by`: another player controls this one |
 | `starting_player` | `seat` |
 | `note` | `text`: other results Forge reports, such as votes |
 
 Cards are ids and seats are indexes. A small event with no visible effect waits for the next frame.
+
+`reveal` is written only while choices are recorded too (`RECORD=1`), and covers what Forge shows to a player as an event. Scry and surveil are not in it: the seat's own `choose` line has those cards. Neither is a card that stays visible because of a permanent, such as the top card of a library with Oracle of Mul Daya.
 
 ## One step, one card
 
