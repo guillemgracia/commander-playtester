@@ -74,6 +74,35 @@ def test_older_records_find_their_game(web, lib):  # noqa: F811
     assert stray["playtest"] is None and {s["bracket"] for s in seats} == {None} and seats[0]["record_name"] == "Seat1"
 
 
+def test_replays_are_kept_apart(web, lib):  # noqa: F811
+    run = play(web, "Replayed", 1)
+    lib.sync()
+    [row] = rows_of(lib, run)
+    lib.con.execute("INSERT INTO reviews VALUES(?,1,5)", (row["id"],))
+    lib.con.executescript("DROP TABLE replays; PRAGMA user_version=1;")        # the file as version 1 left it
+    kept = {t: lib.all(f"SELECT * FROM {t} ORDER BY 1, 2") for t in ("matches", "seats", "records", "reviews")}
+    lib.con.close()
+    lib = lb.Library(main.db, main.matches, main.engine, lib.path)
+    broken = main.matches.replays / f"{row['id'][6:]}.jsonl.gz"
+    good = broken.read_bytes()
+    broken.write_bytes(good[:50])
+    lib.sync()
+    assert not lib.one("SELECT 1 FROM replays WHERE match_id=?", row["id"]) and lib.error is None
+    broken.write_bytes(good)
+    lib.sync()
+    assert kept == {t: lib.all(f"SELECT * FROM {t} ORDER BY 1, 2") for t in kept}
+    web.delete(f"/api/runs/{run['id']}")
+    lib.sync()
+    assert not broken.exists() and next(s for s in lib.view()["sources"] if s["source"] == "forge")["replays"] >= 1
+    with load_matches.Library(lib.path) as data:
+        match = next(m for m in data.matches(cut_off=True) if m.id == row["id"])
+        steps = list(match.replay())
+        assert [s["step"] for s in steps] == [0, 1, 2, 3] and steps[-1]["players"]["1"] == {"life": 31, "poison": 2, "commander_damage": {"Boss": 9}}
+        assert steps[-1]["zones"]["0/battlefield"][1] == {"name": "Soldier", "type": "Creature - Soldier", "token": True, "id": "t1", "pt": "1/1", "attacking": 2}
+        assert len(steps[0]["zones"]["0/hand"]) == 3 and len(steps[1]["zones"]["0/hand"]) == 2 and steps[3]["zones"]["0/library"]
+        assert not list(next(data.matches(source="mage")).replay())
+
+
 def test_record_that_is_late(web, lib, monkeypatch):  # noqa: F811
     run = play(web, "Late", 1)
     with monkeypatch.context() as m:

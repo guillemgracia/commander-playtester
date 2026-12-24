@@ -54,6 +54,23 @@ class Match:
             yield {**c, "match": self.id, "seat_index": s["seat"], "player": s["player"], "bracket": s["bracket"], "won": s["won"],
                    "notes": [n for n in self.notes if n["choice"] == c["n"]]}
 
+    def replay(self):
+        """The whole match step by step, or nothing when it has none. Unlike `choices` it SHOWS EVERY HAND AND LIBRARY, so use it to
+        understand or judge a match, never to train a player on what its seat could not see.
+
+        Each step is a frame of engine/docs/replay-format.md (turn, phase, kind, text, seat...) with the whole table filled in: `zones`
+        and `players` are complete, and each card in a zone has its name and type. `step` is the number the app and the notes use."""
+        rows = self._lib.rows("SELECT data FROM replays WHERE match_id=?", self.id)
+        cards, zones, players = {}, {}, {}
+        for step, text in enumerate(gzip.decompress(rows[0]["data"]).decode().strip().split("\n")[1:] if rows else []):
+            frame = json.loads(text)
+            cards.update(frame.get("cards") or {})
+            zones.update(frame.get("zones") or {})
+            for seat, changed in (frame.get("players") or {}).items():
+                players[seat] = {**players.get(seat, {}), **changed}
+            yield {**frame, "step": step, "players": {k: dict(v) for k, v in players.items()},
+                   "zones": {k: [{**cards.get(c["id"], {}), **c} for c in v] for k, v in zones.items()}}
+
 
 class Library:
     def __init__(self, path):

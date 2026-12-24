@@ -12,6 +12,7 @@ The app keeps every finished match in one SQLite file, `matches.db`: playtests, 
 | `seats` | player in a match | who chose (AI, LLM or person), commander, deck, bracket and where it came from, won, mulligans, elimination, how much of the deck the AI can play (`ai_knows`, `ai_weak`), and all other statistics in `stats` |
 | `decks`, `deck_cards` | version of a deck, card in it | the exact list that was played. A changed deck is a new row |
 | `records` | match with its plays | the choices or plays, gzipped, with counts |
+| `replays` | match with its full replay | everything that happened, step by step, with **every hand and library**. Only Forge playtests have one |
 | `judgements` | judged match | `score`: 0 good, 1 simple mistake, 2 invalid. No row means nobody judged it, not that it is good |
 | `reviews` | match you scored | your own `score` on the same scale. It goes before the judge's |
 | `notes` | note you wrote | `kind` (`bad`, `illegal`, `missed`, `good`, `other`), your `text`, what would have been `better`, who it is about, and the moment: step, turn, cards, the AI's own reason, and the recorded `choice` it belongs to when that can be told |
@@ -33,7 +34,7 @@ with Library("matches.db") as lib:
 - **Good and faulty matches.** Nothing is thrown away. `matches()` leaves out score 2 unless you ask: `score=0` gives the clean ones, `score=[1, 2]` those with errors, `noted=True` those you wrote notes about. `match.info["score"]` is yours or else the judge's, and None when there is none.
 - **Your notes.** `match.notes` has them all, and each choice carries the ones about it in `choice["notes"]`. A note about something that was not done, or about a video game, has no choice, only its step and turn.
 - **Splits.** One match in ten is `test` and one in ten `validation`. The split comes from the decks, AIs and seed, so it never changes and one game is never on two sides. To test on decks the model has never met, use `without_commander` for training and `commander` for the test.
-- **Hidden cards.** Choices hold only what the choosing player could see. Replays show every hand, so they are not in the database.
+- **Hidden cards.** Choices hold only what the choosing player could see. Replays show every hand, so they are in a table of their own, and only `match.replay()` reads it: it gives every step with the whole table, for an AI that has to understand or judge a match. Never train a player on it.
 - **Brackets.** `bracket_from` is `person` (set in the app), `source` (Archidekt, EDHREC or the video's creator), `estimated` (from Game Changers) or `unknown`.
 - **Playtests from before the database.** Their choices were matched to them by decks, winner, turns and the spells cast. Records whose playtest had been deleted have an id starting with `forge-record:` and no brackets.
 - **mage-bench** has no decklists or brackets. **Video games** have plays instead of choices, so `match.raw()` gives them and `match.choices()` gives none. Their decklists are only linked, in `deck_url`.
