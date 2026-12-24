@@ -54,7 +54,7 @@ It runs inside the engine, as an outside player on `127.0.0.1:9100`. What it doe
 
 ## Patches to Forge
 
-`patches/` holds the few changes we make to Forge's own code. The Docker build downloads the original file, checks it, applies the patch and compiles it. `GameCopier.patch` keeps the look-ahead AI working after the initiative changes hands or a player leaves the game; without it every simulated turn can fail for the rest of that game.
+`patches/` holds the few changes we make to Forge's own code. The Docker build downloads the original file, checks it, applies the patch and compiles it. `GameCopier.patch` keeps the look-ahead AI working after the initiative changes hands or a player leaves the game; without it every simulated turn can fail for the rest of that game. `ComputerUtilCost.patch` stops a crash on costs that remove counters of any type (Moxite Refinery), which made the AI pass with playable cards in hand.
 
 ## Recording choices
 

@@ -1,0 +1,14 @@
+--- a/forge-ai/src/main/java/forge/ai/ComputerUtilCost.java
++++ b/forge-ai/src/main/java/forge/ai/ComputerUtilCost.java
+@@ -98,6 +98,11 @@
+         for (final CostPart part : cost.getCostParts()) {
+             if (part instanceof CostRemoveCounter remCounter) {
+                 final CounterType type = remCounter.counter;
++                if (type == null) {
++                    // "Remove counters of any type" (Moxite Refinery). AiCostDecision cannot pay that, and asking the
++                    // missing type below would throw, which made the AI drop its whole decision and pass.
++                    return false;
++                }
+                 if (!part.payCostFromSource()) {
+                     if (type.is(CounterEnumType.P1P1)) {
+                         return false;
