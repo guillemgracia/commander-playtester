@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 9100   # as in ais.json; only reachable inside the container
 FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scores.txt")
-RULES = """land land_new_color land_tapped ramp ramp_late draw draw_empty_hand creature creature_power other_permanent
+RULES = """land land_new_color land_tapped land_bounces_itself ramp ramp_late draw draw_empty_hand creature creature_power other_permanent
 commander fits_plan mana_spent target_makes_mana target_land target_commander target_draws target_mana_value target_power
 target_leader only_bounced wipe_theirs wipe_mine counter_mana_value counter_aimed_at_me counter_board_wipe
 counter_commander counter_makes_mana counter_draws counter_can_pay damage_player damage_wins keep_answer keep_mana
@@ -213,6 +213,8 @@ def score(t, o, points, cards):
         have = set().union(*map(t.colors, t.sources))
         add("land_new_color", len(t.colors(card) - have))
         add("land_tapped", bool(re.search(r"enters( the battlefield)? tapped\.", fact.get("text", ""))))
+        add("land_bounces_itself", "return a land you control" in fact.get("text", "")
+            and not any("Land" in c.get("type", "") for c in t.board[t.me]))
         return got
 
     spell, cost = o["kind"] == "spell", mana_value(card.get("cost"))

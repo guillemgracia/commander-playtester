@@ -89,6 +89,13 @@ def test_too_early_only_without_something_to_respond_to():
     assert choose(o, theirs=[SIGNET])["choice"] == 1
 
 
+def test_bounce_land_waits_for_another_land():
+    sp_facts = {**FACTS, "Azorius Chancery": {"mana": "W U", "text": "This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand."}}
+    lands = [play(1, "Azorius Chancery", kind="land", source=card(1, "Azorius Chancery", "Land"))]
+    for mine, want in (([], 0), ([card(9, "Island", "Basic Land - Island")], 1)):
+        assert sp.decide({**question(lands, mine=mine), "cards": sp_facts}, POINTS, CARDS)["choice"] == want
+
+
 def test_leaves_the_rest_to_forge():
     assert sp.decide({"decision": "attack"}, POINTS, CARDS) == {"forge": True}
 

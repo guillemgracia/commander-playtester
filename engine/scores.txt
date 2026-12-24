@@ -9,6 +9,7 @@
 land                 |  200 | Play a land
 land_new_color       |   15 | ...for each color it makes that my other lands and mana rocks don't
 land_tapped          |  -10 | ...when it enters tapped
+land_bounces_itself  | -300 | ...when it sends a land back to my hand and I have no other land for that
 ramp                 |  100 | Play something that makes mana or fetches a land
 ramp_late            |  -15 | ...for each mana source I have above 5, because more mana matters less by then
 draw                 |   60 | Draw cards
