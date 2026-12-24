@@ -139,3 +139,11 @@ def test_knows_combos_of_three_and_both_names_of_a_card():
     three = [c for c in sp.combos()["Exquisite Blood"] if len(c) == 3]
     assert three
     assert any(len(s) == 2 for s in sp.combos()["Bruce Banner"][0])
+
+
+def test_goes_round_a_complete_combo_one_step_at_a_time(known):
+    drain = play(1, "Bond", {"type": "LoseLife"}, kind="ability", forge=True, source=BOND, card_id=70, used_this_turn=5)
+    assert choose([drain], mine=[BOND, BLOOD])["choice"] == 1
+    first = {**BOND, "id": "stack:1", "controller": "Seat1", "kind": "ability", "effects": [], "targets": []}
+    assert choose([drain], mine=[BOND, BLOOD], stack=[first])["choice"] == 0
+    assert choose([drain], mine=[BOND])["choice"] == 0

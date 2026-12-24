@@ -310,7 +310,7 @@ def score(t, o, points, cards):
         free = sum(not c.get("tapped") for c in t.sources)
         held = [mana_value(c.get("cost")) for c in t.state["hand"] if c["id"] != o["card_id"] and "Counter" in t.fact(c).get("does", ())]
         add("keep_mana", any(free - cost < h <= free for h in held))
-    running = not spell and not answer and mine and quiet and t.state["phase"] in ("MAIN1", "MAIN2") \
+    running = not spell and not answer and mine and not t.stack and t.state["phase"] in ("MAIN1", "MAIN2") \
         and o["card"] in t.names[t.me] and t.completes_combo(card, t.me) \
         and (o.get("target") or {}).get("name") != t.me
     add("combo_go" if running else "used_again", 1 if running else o.get("used_this_turn", 0))
