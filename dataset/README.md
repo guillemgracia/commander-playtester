@@ -1,5 +1,41 @@
 # Recorded Commander games
 
+This folder holds recorded games from outside, and describes the database that brings every match together.
+
+## The training database
+
+The app keeps every finished match in one SQLite file, `matches.db`: playtests, video games and mage-bench. Download it in the app under **Training data**. The app fills it by itself (`web/app/library.py`), and a playtest you delete in the app stays in it.
+
+| Table | One row for each | Holds |
+|---|---|---|
+| `matches` | match | source, playtest, date, seed, Forge version and engine commit, who started, winner, turns, cut off or timed out, `split`, what the source could not see (`unknown`), the source's own checks (`quality`) |
+| `seats` | player in a match | who chose (AI, LLM or person), commander, deck, bracket and where it came from, won, mulligans, elimination, and all other statistics in `stats` |
+| `decks`, `deck_cards` | version of a deck, card in it | the exact list that was played. A changed deck is a new row |
+| `records` | match with its plays | the choices or plays, gzipped, with counts |
+| `judgements` | judged match | `score`: 0 good, 1 simple mistake, 2 invalid. No row means nobody judged it, not that it is good |
+| `cards` | card in a deck | cost, type, text, colors, power and toughness, Game Changer |
+
+The view `training` lists the matches worth learning from: finished, with their plays, not judged invalid, and each game once.
+
+`load_matches.py` reads it with nothing but Python:
+
+```python
+from load_matches import Library
+
+with Library("matches.db") as lib:
+    for match in lib.matches(split="train", kind="choices", max_score=0):     # also: source, player, bracket, commander, engine_revision, judged
+        for choice in match.choices(player="heuristic", real=True):
+            print(choice["state"], choice["options"], choice["chosen"], choice["won"])
+```
+
+- **Splits.** One match in ten is `test` and one in ten `validation`. The split comes from the decks, AIs and seed, so it never changes and one game is never on two sides. To test on decks the model has never met, use `without_commander` for training and `commander` for the test.
+- **Hidden cards.** Choices hold only what the choosing player could see. Replays show every hand, so they are not in the database.
+- **Brackets.** `bracket_from` is `person` (set in the app), `source` (Archidekt, EDHREC or the video's creator), `estimated` (from Game Changers) or `unknown`.
+- **Playtests from before the database.** Their choices were matched to them by decks, winner, turns and the spells cast. Records whose playtest had been deleted have an id starting with `forge-record:` and no brackets.
+- **mage-bench** has no decklists or brackets. **Video games** have plays instead of choices, so `match.raw()` gives them and `match.choices()` gives none. Their decklists are only linked, in `deck_url`.
+
+## mage-bench
+
 Games from outside our own Forge runs, in the format of [`engine/docs/decision-format.md`](../engine/docs/decision-format.md), so one model can train on both.
 
 | Source | Games | Choices | Players | Licence |

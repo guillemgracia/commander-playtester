@@ -13,6 +13,7 @@ WORKERS = int(os.environ.get("WORKERS", "2"))
 HEAP = os.environ.get("HEAP", "2500m")
 PORT = int(os.environ.get("PORT", "8081"))
 VERSION = os.environ.get("FORGE_VERSION", "2.0.16")
+REVISION = os.environ.get("ENGINE_REVISION") or None   # the git commit of the image, since our own changes affect play too
 JAR = f"forge-gui-desktop-{VERSION}-jar-with-dependencies.jar"
 
 
@@ -55,6 +56,17 @@ def log_path(g):
 
 def replay_path(g):
     return os.path.join(DATA, "logs", g["key"] + ".replay.jsonl.gz")
+
+
+def record_path(key):
+    return os.path.join(DATA, "records", key + ".jsonl.gz")
+
+
+def records():
+    """Every recorded game that is kept, also of games that were deleted: [{key, time}], oldest first."""
+    with os.scandir(os.path.join(DATA, "records")) as files:
+        found = [{"key": f.name.removesuffix(".jsonl.gz"), "time": f.stat().st_mtime} for f in files if f.name.endswith(".jsonl.gz")]
+    return sorted(found, key=lambda r: r["time"])
 
 
 def save(g):
@@ -133,13 +145,15 @@ class Worker(threading.Thread):
                     print(f"worker {self.n}: Forge stopped during a game. Its last messages:\n" + "".join(self.errors), flush=True)
                 update(g, status="failed", error="The Forge process stopped before the game finished.")
                 return
-            if RECORD and os.path.exists(os.path.join(DATA, "logs", g["key"] + ".jsonl.gz")):
-                os.replace(os.path.join(DATA, "logs", g["key"] + ".jsonl.gz"), os.path.join(DATA, "records", g["key"] + ".jsonl.gz"))
+            recorded = RECORD and os.path.exists(os.path.join(DATA, "logs", g["key"] + ".jsonl.gz"))
+            if recorded:
+                os.replace(os.path.join(DATA, "logs", g["key"] + ".jsonl.gz"), record_path(g["key"]))
             r = parse_log.parse(log)
             if r["status"] == "error":
                 update(g, status="failed", error=(r["error"] or "Forge error").split("\n")[0])
             else:
-                r["id"] = g["id"]
+                r.update(id=g["id"], forge_version=VERSION, engine_revision=REVISION,
+                         record=g["key"] if recorded else None)
                 for s, name, ai in zip(r["seats"], spec["names"], spec["ais"]):
                     s["name"], s["brain"] = name, ai
                 update(g, status="done", result=r)
@@ -231,6 +245,14 @@ class Handler(BaseHTTPRequestHandler):
                               {"ok": ready.is_set(), "forge_version": VERSION, "ais": list(AIS),
                                "ai_details": [{k: a[k] for k in ("id", "label", "description")} for a in AIS.values()],
                                "workers": WORKERS, "busy": busy, "replays": REPLAYS})
+        if self.path == "/records":
+            return self.reply(200, {"records": records()})
+        m = re.fullmatch(r"/records/([0-9a-f]{32})", self.path)
+        if m:
+            if not os.path.exists(record_path(m.group(1))):
+                return self.reply(404, {"error": "no record"})
+            with open(record_path(m.group(1)), "rb") as f:
+                return self.reply(200, f.read(), "application/gzip")
         gid, part = self.game_path()
         with lock:
             g = dict(games[gid]) if gid in games else None

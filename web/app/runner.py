@@ -52,6 +52,21 @@ class Engine:
         r = self.http.get(f"/games/{game_id}/replay")
         return r.content if r.status_code == 200 else None
 
+    def records(self):
+        """The training records the engine keeps: [{key, time}]. Nothing from an engine that cannot list them."""
+        r = self.http.get("/records")
+        if r.status_code == 404:
+            return []
+        r.raise_for_status()
+        return r.json()["records"]
+
+    def record(self, key):
+        r = self.http.get(f"/records/{key}")
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.content
+
     def cancel(self, game_id):
         try:
             self.http.delete(f"/games/{game_id}")

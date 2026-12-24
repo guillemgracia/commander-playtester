@@ -29,6 +29,8 @@ COPY --from=runner /build /app/build
 COPY profiles /app/profiles
 COPY ais.json /app/
 COPY src/engine.py src/parse_log.py /app/src/
+ARG ENGINE_REVISION=
+ENV ENGINE_REVISION=${ENGINE_REVISION}
 USER engine
 VOLUME /data
 EXPOSE 8081

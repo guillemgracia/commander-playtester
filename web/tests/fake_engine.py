@@ -7,7 +7,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-GAMES = {}
+GAMES, RECORDS = {}, {}
 UNKNOWN = {"Card Forge Lacks"}
 
 
@@ -31,6 +31,18 @@ def replay(dck):
     return gzip.compress("\n".join(json.dumps(x) for x in lines).encode())
 
 
+def record(body, result, key):
+    """One spell for each seat, in the training format."""
+    seats = [{"name": f"Seat{i + 1}", "player": s["ai"], "deck": re.search("Name=(.*)", s["dck"])[1], "commander": ["Hylda of the Icy Crown"],
+              "decklist": {"Sol Ring": 1, "Island": 98}} for i, s in enumerate(body["seats"])]
+    w = result["winner"]
+    head = {"type": "game", "v": 1, "id": key, "source": "forge", "format": "commander", "seats": seats, "winner": None if w is None else f"Seat{w + 1}",
+            "turns": result["turns"], "finished": not result["timed_out"]}
+    choices = [{"type": "choice", "n": i + 1, "seat": f"Seat{i + 1}", "decision": "play", "state": {"turn": 1, "active": "Seat3"},
+                "options": [{"id": 0, "kind": "pass"}, {"id": 1, "kind": "spell", "card": s["casts"][0][1]}], "chosen": 1} for i, s in enumerate(result["seats"])]
+    return gzip.compress("\n".join(json.dumps(x) for x in [head, *choices]).encode())
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -48,6 +60,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {"ok": True, "forge_version": "fake", "ais": ["heuristic", "mc"], "workers": 4,
                                    "ai_details": [{"id": "heuristic", "label": "Forge standard", "description": "Fast."},
                                                   {"id": "mc", "label": "Forge look-ahead", "description": "Slower."}]})
+        if self.path == "/records":
+            return self.send(200, {"records": [{"key": k, "time": time.time()} for k in RECORDS]})
+        if self.path.startswith("/records/"):
+            raw = RECORDS.get(self.path.split("/")[2])
+            return self.send(200, raw, "application/gzip") if raw else self.send(404, {})
         gid = self.path.split("/")[2]
         if gid not in GAMES:
             return self.send(404, {})
@@ -71,7 +88,11 @@ class Handler(BaseHTTPRequestHandler):
             "timed_out": rng.random() < .05,
             "seats": [{"commander_cast_turn": rng.randint(3, 7), "mulligans": rng.randint(0, 1),
                        "lands_by_turn_5": rng.randint(3, 5), "eliminated_turn": None, "own_turns": rng.randint(5, 12),
-                       "mana_screw": rng.random() < .2, "mana_flood": rng.random() < .2} for _ in range(4)]}}
+                       "mana_screw": rng.random() < .2, "mana_flood": rng.random() < .2,
+                       "casts": [[1, f"Spell {rng.randrange(1000)}"]]} for _ in range(4)]}}
+        key, result = f"{rng.getrandbits(128):032x}", GAMES[body["id"]]["result"]
+        RECORDS[key] = record(body, result, key)
+        result.update(record=key, forge_version="fake", engine_revision="abc123")
         self.send(202, {})
 
     def do_DELETE(self):
