@@ -37,6 +37,8 @@ COPY --from=runner /build /app/build
 COPY profiles /app/profiles
 COPY ais.json hints.txt /app/
 COPY src/engine.py src/parse_log.py /app/src/
+ARG ENGINE_REVISION=
+ENV ENGINE_REVISION=${ENGINE_REVISION}
 USER engine
 # A typo in hints.txt stops the build here instead of being ignored later.
 RUN cd /opt/forge && java -Djava.awt.headless=true -cp /app/build:/opt/forge/forge-gui-desktop-${FORGE_VERSION}-jar-with-dependencies.jar PodRunner check-hints /tmp /app/profiles 0

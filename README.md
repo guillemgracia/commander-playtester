@@ -70,6 +70,14 @@ You can also upload a transcript yourself, without any transcript service. Keys 
 - mage-bench games have no exile or library order, and a hand is only as recent as that player's last choice.
 - Games from videos show only the cards the video made clear.
 
+## Training data
+
+**Training data** in the left panel shows what the matches database holds and downloads it as one SQLite file: every match with its decks, brackets, results, judge scores and plays, for training your own AI. [dataset/README.md](dataset/README.md) describes it, and [dataset/load_matches.py](dataset/load_matches.py) reads it.
+
+### Reviewing matches yourself
+
+Open a match and select **My review**. Give it a score (0 good, 1 simple mistake, 2 invalid), and write notes about the step on the table or about the whole match: what went wrong, and what would have been better. They are saved with the match in the training data.
+
 ## Notes
 
 - Archidekt only lists public decks. Add unlisted ones by link, and private ones as text.

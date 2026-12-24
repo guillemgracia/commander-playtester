@@ -26,6 +26,7 @@ Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker
 - `POST /games` `{"id", "seed", "timeout_s", "seats": [{"name", "dck", "ai"} x4]}`: 202. Repeating an id starts nothing new.
 - `GET /games/{id}`: `status` (`queued`, `running`, `done`, `failed`), `error`, `result`.
 - `GET /games/{id}/log`: readable game log. `GET /games/{id}/replay`: the game as a gzipped replay, 404 when there is none. `DELETE /games/{id}`: cancels and forgets the game.
+- `GET /records`: the `key` and `time` of every recorded game, deleted ones included. `GET /records/{key}`: its choices, gzipped. A game's result names its key in `record`, next to the `forge_version` and `engine_revision` (git commit) that played it.
 
 A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` true. Leave those out of win rates. `turns` counts every player's turn; `commander_cast_turn` and `lands_by_turn_5` use the seat's own turns; `eliminated_turn` uses the game's turn count. `mulligans` includes the free first one.
 
