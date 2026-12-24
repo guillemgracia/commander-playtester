@@ -42,6 +42,8 @@ public class PodRunner {
     static final int EXIT_STUCK = 3;
     /** -Drecord=true also writes <podId>.jsonl.gz with every choice; see docs/decision-format.md. */
     static final boolean RECORD = Boolean.getBoolean("record");
+    /** -Dreplay=true also writes <podId>.replay.jsonl.gz to watch the game; see docs/replay-format.md. */
+    static final boolean REPLAY = Boolean.getBoolean("replay");
 
     public static void main(String[] a) throws Exception {
         boolean serve = a[0].equals("-");
@@ -138,6 +140,8 @@ public class PodRunner {
             @Subscribe public void turn(GameEventTurnBegan e) { snapshot(game, e.turnNumber(), snaps); }
         });
 
+        ReplayWriter replay = REPLAY ? new ReplayWriter(game) : null;
+
         var os = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         long cpu0 = os.getProcessCpuTime(), t0 = System.nanoTime();
         String status = "ok";
@@ -179,6 +183,10 @@ public class PodRunner {
         Path tmp = dest.resolveSibling(dest.getFileName() + ".tmp");
         try (Writer w = new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(tmp)), StandardCharsets.UTF_8)) { w.append(all); }
         if (RECORD) { writeRecords(dest.resolveSibling(f[0] + ".jsonl.gz"), f[0], seats, winner, game, status, records); }
+        if (replay != null) {
+            replay.write(dest.resolveSibling(f[0] + ".replay.jsonl.gz"), winner, game.getPhaseHandler().getTurn());
+            if (replay.problem != null) { System.out.println("REPLAY " + f[0] + " stopped: " + replay.problem); }
+        }
         Files.move(tmp, dest, StandardCopyOption.ATOMIC_MOVE);
         System.out.printf("POD %s %s winner=%s turn=%d wall=%dms cpu=%dms%n", f[0], status, winner, game.getPhaseHandler().getTurn(), wall, cpu);
         return stopped;

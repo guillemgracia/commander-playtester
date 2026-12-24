@@ -1,5 +1,5 @@
 """End-to-end check of a running engine: python3 smoke_test.py <baseUrl> <folder of .dck files> [ai of the first seat]"""
-import json, sys, time, glob, os, urllib.request, urllib.error
+import gzip, json, sys, time, glob, os, urllib.request, urllib.error
 base, d = sys.argv[1], sys.argv[2]
 op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def call(m, p, b=None):
@@ -41,4 +41,8 @@ print("result", r["status"], r["error"], {k: v for k, v in res.items() if k != "
 for s in res.get("seats", []): print("  ", {k: v for k, v in s.items() if k != "casts"})
 code, log = call("GET", "/games/smoke/log")
 print("log", code, str(log)[:400])
+with op.open(base + "/games/smoke/replay", timeout=30) as x: replay = x.read()
+frames = gzip.decompress(replay).decode().strip().split("\n")
+print("replay", x.status, x.headers["Content-Type"], len(replay), "bytes", len(frames) - 1, "frames")
+print("no replay", call("GET", "/games/nope/replay"))
 sys.exit(0 if r["status"] == "done" else 1)

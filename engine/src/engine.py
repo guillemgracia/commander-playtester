@@ -37,6 +37,7 @@ def load_ais():
 AIS = load_ais()
 CARDS = os.path.join(DATA, "cards.txt")
 RECORD = os.environ.get("RECORD", "1") not in ("", "0", "false")   # keep every choice as training data
+REPLAYS = os.environ.get("REPLAYS", "1") not in ("", "0", "false")   # write each game down so it can be watched
 MAX_BODY = 4 << 20
 
 games, lock, jobs = {}, threading.Lock(), queue.Queue()
@@ -49,6 +50,10 @@ def folder(g):
 
 def log_path(g):
     return os.path.join(DATA, "logs", g["key"] + ".log.gz")
+
+
+def replay_path(g):
+    return os.path.join(DATA, "logs", g["key"] + ".replay.jsonl.gz")
 
 
 def save(g):
@@ -73,7 +78,7 @@ class Worker(threading.Thread):
 
     def start_runner(self):
         cmd = ["java", f"-Xmx{HEAP}", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-Djava.awt.headless=true",
-               f"-Drecord={str(RECORD).lower()}",
+               f"-Drecord={str(RECORD).lower()}", f"-Dreplay={str(REPLAYS).lower()}",
                "-cp", f"{LAB}/build:{JAR}", "PodRunner", "-", os.path.join(DATA, "logs"), f"{LAB}/profiles", "900"]
         if self.n == 0:
             cmd.append(CARDS)
@@ -190,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, code, data, kind="application/json"):
         raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
         self.send_response(code)
-        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Type", kind if kind == "application/gzip" else kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
@@ -206,8 +211,8 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n))
 
     def game_path(self):
-        m = re.fullmatch(r"/games/([^/]+)(/log)?", self.path.split("?")[0])
-        return (unquote(m.group(1)), bool(m.group(2))) if m else (None, False)
+        m = re.fullmatch(r"/games/([^/]+)(?:/(log|replay))?", self.path.split("?")[0])
+        return (unquote(m.group(1)), m.group(2)) if m else (None, None)
 
     def do_GET(self):
         if self.path == "/health":
@@ -216,13 +221,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200 if ready.is_set() else 503,
                               {"ok": ready.is_set(), "forge_version": VERSION, "ais": list(AIS),
                                "ai_details": [{k: a[k] for k in ("id", "label", "description")} for a in AIS.values()],
-                               "workers": WORKERS, "busy": busy})
-        gid, want_log = self.game_path()
+                               "workers": WORKERS, "busy": busy, "replays": REPLAYS})
+        gid, part = self.game_path()
         with lock:
             g = dict(games[gid]) if gid in games else None
         if g is None:
             return self.reply(404, {"error": "not found"})
-        if want_log:
+        if part == "replay":
+            if g["status"] not in ("done", "failed") or not os.path.exists(replay_path(g)):
+                return self.reply(404, {"error": "no replay"})
+            with open(replay_path(g), "rb") as f:
+                return self.reply(200, f.read(), "application/gzip")
+        if part == "log":
             path = log_path(g)
             if not os.path.exists(path) or g["status"] not in ("done", "failed"):
                 return self.reply(404, {"error": "no log yet"})
@@ -266,8 +276,9 @@ class Handler(BaseHTTPRequestHandler):
                 if w.current is g and w.proc:
                     w.proc.kill()   # the worker starts a fresh one
             shutil.rmtree(folder(g), ignore_errors=True)
-        if os.path.exists(log_path(g)):
-            os.remove(log_path(g))
+        for path in (log_path(g), replay_path(g)):
+            if os.path.exists(path):
+                os.remove(path)
         self.reply(200, {"id": gid, "status": "cancelled"})
 
 
