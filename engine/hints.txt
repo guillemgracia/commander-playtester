@@ -1,0 +1,68 @@
+# How the AI should play certain cards, on top of Forge's own card files.
+# One hint per line:  Card name | setting | value     Lines that start with # are notes.
+#
+# Settings:
+#   Play | yes            Forge marks some cards as ones its AI plays badly, and then never casts them. This removes the mark.
+#   NeedsToPlay | cards   Cast it only when such a card is on the battlefield, in Forge's words: Creature.YouCtrl, Artifact.OppCtrl, ...
+#   NeedsToCount | what   Cast it only when a count is high enough, such as:  Count$Valid Creature.OppCtrl GE4
+#
+# A card name or setting that doesn't exist stops the image from being built, so a typo can't go unnoticed.
+
+# Its search needs a legendary creature with a color. The Ring makes any creature legendary, so any colored one will do.
+Ringsight | NeedsToPlay | Creature.YouCtrl+nonColorless
+
+# --- Cards from Guillem's decks that Forge marks as badly played, checked in test games on 2026-12-24.
+
+# Fine with Forge's own logic, once the mark is gone.
+Abundance | Play | yes
+Beast Within | Play | yes
+Conjurer's Closet | Play | yes
+Dispatch | Play | yes
+Doomsday Confluence | Play | yes
+Fertile Ground | Play | yes
+Flicker of Fate | Play | yes
+Game of Chaos | Play | yes
+Gaze of Granite | Play | yes
+Ghoulcaller Gisa | Play | yes
+Goblin Archaeologist | Play | yes
+Goblin Bangchuckers | Play | yes
+Goblin Bombardment | Play | yes
+Hex Parasite | Play | yes
+Immovable Rod | Play | yes
+Karplusan Minotaur | Play | yes
+Kenrith's Transformation | Play | yes
+Kiora's Follower | Play | yes
+Mana Clash | Play | yes
+Mirror Entity | Play | yes
+Necrodominance | Play | yes
+Proteus Staff | Play | yes
+Psychosis Crawler | Play | yes
+Rakdos Charm | Play | yes
+Repudiate // Replicate | Play | yes
+Swan Song | Play | yes
+Sylvan Safekeeper | Play | yes
+Timely Ward | Play | yes
+Vault 21: House Gambit | Play | yes
+Wild Growth | Play | yes
+
+# It copies an enchantment, so there has to be one.
+Copy Enchantment | Play | yes
+Copy Enchantment | NeedsToPlay | Enchantment
+
+# It only matters for creatures that are blocking ours.
+Fighting Chance | Play | yes
+Fighting Chance | NeedsToPlay | Creature.blocking+OppCtrl
+
+# It needs two sorceries in one graveyard; this counts all graveyards.
+Spellweaver Helix | Play | yes
+Spellweaver Helix | NeedsToCount | Count$ValidGraveyard Card.Sorcery GE2
+
+# Board wipes: worth it only against enough creatures. In the last three, every player keeps one.
+Puppet's Verdict | Play | yes
+Puppet's Verdict | NeedsToCount | Count$Valid Creature.OppCtrl GE4
+Cataclysmic Gearhulk | Play | yes
+Cataclysmic Gearhulk | NeedsToCount | Count$Valid Creature.OppCtrl GE6
+Divine Reckoning | Play | yes
+Divine Reckoning | NeedsToCount | Count$Valid Creature.OppCtrl GE6
+Single Combat | Play | yes
+Single Combat | NeedsToCount | Count$Valid Creature.OppCtrl GE6
