@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 GAMES = {}
 UNKNOWN = {"Card Forge Lacks"}
+WEAK = {"Ghostway"}
 
 
 def replay(dck):
@@ -64,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.path == "/check":
             names = re.findall(r"^\d+ (.+)$", body["dck"], re.M)
-            return self.send(200, {"unsupported": [n for n in names if n in UNKNOWN]})
+            return self.send(200, {"unsupported": [n for n in names if n in UNKNOWN], "weak": [n for n in names if n in WEAK]})
         rng = random.Random(body["seed"])
         GAMES[body["id"]] = {"ends": time.time() + 0.2, "replay": replay(body["seats"][0]["dck"]), "result": {
             "winner": rng.choice([0, 1, 2, 3, 3, None]), "turns": rng.randint(6, 16), "duration_s": 41.0,
