@@ -1,0 +1,262 @@
+import base64
+import io
+import json
+import time
+import zipfile
+
+import pytest
+
+from app import decks as dk, videos as v
+from tests.test_app import claude, main, web  # noqa: F401
+
+DECKS = {"Omnath, Locus of Creation": ["Misty Rainforest", "Forest", "Arbor Elf", "Island", "Harabaz Druid"],
+         "Brudiclad, Telchor Engineer": ["Silverbluff Bridge", "Silver Myr", "Island"],
+         "Garth One-Eye": ["Windswept Heath", "Savannah", "Underground Sea", "Rampant Growth"]}
+
+
+def deck(commander, i):
+    cards = [{"name": n, "qty": 1, "commander": n == commander, "game_changer": False, "type": "Sorcery" if n == "Rampant Growth" else "Land"} for n in [commander, *DECKS[commander]]]
+    return {"source_id": str(i), "name": commander, "bracket": 4 if i == 0 else None, "cards": cards}
+
+
+def game(plays=None):
+    names = ["Jesse", "Gavin", "Prof"]
+    turns = [("Jesse", "land", "Misty Rainforest"), ("Gavin", "land", "Silverbluff Bridge"), ("Prof", "land", "Windswept Heath"),
+             ("Jesse", "cast", "Harabas Druid"), ("Gavin", "cast", "Silver Myr"), ("Prof", "cast", "Rampant Growth")] * 6
+    plays = plays or [{"turn": i + 1, "seat": s, "action": a, "cards": [c], "text": "", "sure": True, "changes": [], "life": []} for i, (s, a, c) in enumerate(turns)]
+    return {"is_commander_game": True, "why": "", "winner": "Prof", "turns": 36, "plays": plays,
+            "players": [{"name": n, "commander": [c]} for n, c in zip(names, DECKS)],
+            "eliminated": [{"seat": "Gavin", "turn": 36}, {"seat": "Jesse", "turn": 36}]}
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setattr(v.dk, "lookup_cards", lambda names: [{"name": n, "colors": "WUBRG"} for n in names if n in DECKS])
+
+
+def all_decks():
+    return [deck(c, i) for i, c in enumerate(DECKS)]
+
+
+def test_a_sound_game_is_verified_and_misspelled_cards_are_fixed():
+    g = game()
+    check, _ = v.verify(g, all_decks())
+    assert check == {"status": "verified", "plays_ok": 1.0, "problems": [], "decklists": 3}
+    assert g["plays"][3]["cards"] == ["Harabaz Druid"]
+
+
+def test_moves_are_completed_and_cleaned():
+    g = game()
+    move = {"seat": "Gavin", "card": "Goblin Token", "count": 2, "from": "none", "to": "battlefield", "token": True, "controller": "Nobody"}
+    g["plays"][3]["changes"] = [{**move, "seat": "Jesse", "card": "Harabas Druid", "count": 1, "from": "command", "token": False}, move, {**move, "seat": "?"}]
+    g["plays"][3]["life"] = [{"seat": "Gavin", "life": 37}, {"seat": "?", "life": 1}]
+    v.verify(g, all_decks())
+    assert [(c["card"], c["from"], c["to"]) for c in g["plays"][0]["changes"]] == [("Misty Rainforest", "hand", "battlefield")]
+    assert g["plays"][5]["changes"][0]["to"] == "graveyard"
+    assert [(c["seat"], c["card"], c["from"], c["controller"]) for c in g["plays"][3]["changes"]] == [
+        ("Jesse", "Harabaz Druid", "command", ""), ("Gavin", "Goblin Token", "none", "")]
+    assert g["plays"][3]["life"] == [{"seat": "Gavin", "life": 37}]
+
+
+def test_cards_from_another_deck_and_dead_players_fail():
+    g = game()
+    for p in g["plays"][:5]: p["cards"] = ["Black Lotus"]
+    g["eliminated"][0]["turn"] = 10
+    check, _ = v.verify(g, all_decks())
+    assert check["status"] == "needs review"
+    assert g["plays"][0]["issues"] == ["Black Lotus is not in this deck"]
+    assert g["plays"][34]["issues"] == ["player was already out"]
+
+
+def test_attacking_with_a_token_is_fine():
+    g = game()
+    g["plays"][4].update(action="attack", cards=["Myr Token"])
+    assert v.verify(g, all_decks())[0]["plays_ok"] == 1.0
+
+
+def test_unclear_winner_needs_review():
+    assert "winner unclear" in v.verify({**game(), "winner": ""}, all_decks())[0]["problems"]
+
+
+GAME_TALK = "I untap, play a land and attack you with the creature. " * 400
+
+
+@pytest.fixture
+def vids(web, monkeypatch):
+    main.db.run("DELETE FROM videos")
+    main.db.run("DELETE FROM settings WHERE key LIKE 'secret:%' OR key LIKE 'videos%'")
+    for f in [*main.videos.matches.iterdir(), *main.videos.review.iterdir(), *main.videos.texts.iterdir()]: f.unlink()
+    monkeypatch.setattr(main.videos, "step", lambda: False)      # the tests drive the queue themselves
+    for name in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"): monkeypatch.setenv(name, "")
+    monkeypatch.setattr(main.videos, "stack", {**dict.fromkeys(v.SECRETS, ""), "anthropic_key": "k"})
+    monkeypatch.setattr(main.agent, "env", {"ANTHROPIC_API_KEY": "k"})
+    monkeypatch.setattr(v, "linked_decks", lambda text: all_decks())
+    main.videos.resume()
+    return main.videos
+
+
+def step(vids):
+    return v.Videos.step(vids)
+
+
+def answer(monkeypatch, game):
+    async def reduce(*_): return game
+    monkeypatch.setattr(v, "reduce", reduce)
+
+
+def upload(web, **kw):
+    return web.post("/api/videos", json={"text": GAME_TALK, "link": "https://youtu.be/abcdefghijk?t=3", "title": "T", **kw})
+
+
+def only(web):
+    return web.get("/api/videos").json()["videos"][0]
+
+
+def test_uploaded_game_is_saved_with_tags(web, vids, monkeypatch):
+    answer(monkeypatch, game())
+    assert upload(web).status_code == 201
+    assert "already in the queue" in upload(web).json()["detail"]
+    assert step(vids) and only(web)["status"] == "verified"
+    saved = json.loads((vids.matches / "abcdefghijk.json").read_text())
+    assert saved["id"] == "youtube-abcdefghijk" and saved["tags"]["source"]["url"] == "https://www.youtube.com/watch?v=abcdefghijk"
+    assert [(d["bracket"], d["bracket_from"]) for d in saved["tags"]["decks"]][:2] == [(4, "creator"), (2, "estimated minimum")]
+    assert len(saved["plays"]) == 36
+    assert web.delete("/api/videos/abcdefghijk").status_code == 200
+    assert not list(vids.matches.iterdir()) and not web.get("/api/videos").json()["videos"]
+
+
+def test_other_videos_are_left_out(web, vids, monkeypatch):
+    answer(monkeypatch, {"is_commander_game": False, "why": "a deck tech"})
+    upload(web)
+    step(vids)
+    assert only(web)["status"] == "skipped" and "deck tech" in only(web)["note"]
+    assert not list(vids.texts.iterdir()) and not list(vids.matches.iterdir())
+
+
+def test_doubtful_games_wait_for_the_person(web, vids, monkeypatch):
+    answer(monkeypatch, {**game(), "winner": ""})
+    upload(web)
+    step(vids)
+    assert only(web)["status"] == "review" and not list(vids.matches.iterdir())
+    web.post("/api/videos/abcdefghijk/accept")
+    assert only(web)["status"] == "verified" and (vids.matches / "abcdefghijk.json").exists()
+
+
+def test_word_and_subtitle_files():
+    f = io.BytesIO()
+    with zipfile.ZipFile(f, "w") as z: z.writestr("word/document.xml", "<w:p><w:t>I play</w:t></w:p><w:p><w:t>Tom &amp; Jerry</w:t></w:p>")
+    assert v.read_upload("a.DOCX", f.getvalue()) == "I play\nTom & Jerry"
+    assert v.read_upload("a.srt", b"1\n00:00:01,000 --> 00:00:02,000\nHello\n") == "Hello"
+    for name, data in (("a.docx", b"no"), ("a.txt", b"\0\1")):
+        with pytest.raises(dk.DeckError): v.read_upload(name, data)
+    with pytest.raises(dk.DeckError): v.Videos.upload(None, v.Upload(file=base64.b64encode(b"short").decode(), filename="a.txt"))
+
+
+def test_secrets_are_never_sent_back(web, vids, monkeypatch):
+    r = web.put("/api/videos/config", json={"claude_token": "s3cret", "github_token": "s3cret", "limit": 2, "channels": ["@a", " ", "@a"]})
+    assert "s3cret" not in r.text and r.json()["secrets"]["claude_token"] == "settings" and r.json()["channels"] == ["@a"]
+    assert main.agent.env["CLAUDE_CODE_OAUTH_TOKEN"] == "s3cret"
+    assert web.put("/api/videos/config", json={"claude_token": ""}).json()["secrets"]["claude_token"] is None
+    assert web.put("/api/videos/config", json={"github_repo": "a/b/../c"}).status_code == 422
+
+
+class Reply:
+    def __init__(self, code, data=None): self.status_code, self.data, self.headers = code, data, {}
+    def json(self): return self.data
+
+
+IDS = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]
+
+
+def service(url, spent=()):
+    """Answers like the four transcript services do, as their documentation shows."""
+    if any(host in url for host in spent): return Reply(402)
+    if "api.apify.com" in url: return Reply(201, [{"video_id": i, "title": "T", "channel": "C", "text": GAME_TALK} for i in IDS])
+    if url.endswith("/channel/latest"): return Reply(200, {"results": [{"videoId": i, "title": "T", "author": "C", "description": "d"} for i in IDS]})
+    if url.endswith("/channel/videos"): return Reply(200, {"videoIds": IDS})
+    if url.endswith("/channel-videos"): return Reply(200, {"videos": [{"id": i, "title": "T", "channel": {"title": "C"}} for i in IDS]})
+    if url.endswith("/metadata"): return Reply(200, {"title": "T", "description": "d", "createdAt": "2026-12-01T00:00:00Z", "author": {"displayName": "C"}})
+    if url.endswith("/youtube/video"): return Reply(200, {"title": "T", "description": "d", "publishDate": "2026-12-01T00:00:00Z", "channel": {"title": "C"}})
+    if url.endswith("/job1"): return Reply(200, {"status": "completed", "content": GAME_TALK})
+    if "supadata" in url: return Reply(202, {"jobId": "job1"})
+    if "scrapecreators" in url: return Reply(200, {"transcript": [{"text": GAME_TALK, "startTimeText": "0:01"}]})
+    return Reply(200, {"transcript": GAME_TALK})
+
+
+@pytest.fixture
+def services(monkeypatch):
+    calls, spent = [], []
+
+    def call(url, **_):
+        calls.append(url)
+        return service(url, spent)
+    monkeypatch.setattr(v.httpx, "get", call)
+    monkeypatch.setattr(v.httpx, "post", call)
+    monkeypatch.setattr(v.time, "sleep", lambda s: None)
+    return calls, spent
+
+
+@pytest.mark.parametrize("name", v.SERVICES)
+def test_search_fetches_new_videos_once(web, vids, monkeypatch, services, name):
+    answer(monkeypatch, game())
+    assert "key" in web.post("/api/videos/search").json()["detail"]
+    web.put("/api/videos/config", json={name + "_key": "k", "limit": 2})
+    vids.search()
+    assert len(web.get("/api/videos").json()["videos"]) == 2
+    vids.search()
+    assert len(web.get("/api/videos").json()["videos"]) == 3
+    while step(vids): pass
+    assert {x["status"] for x in web.get("/api/videos").json()["videos"]} == {"verified"} and only(web)["channel"] == "C"
+    assert {x["description"] for x in main.db.all("SELECT description FROM videos")} == {"" if name == "apify" else "d"}
+    web.delete("/api/videos/aaaaaaaaaaa")
+    vids.search()
+    assert len(web.get("/api/videos").json()["videos"]) == 2
+
+
+def test_the_next_service_takes_over(web, vids, monkeypatch, services):
+    calls, spent = services
+    answer(monkeypatch, game())
+    web.put("/api/videos/config", json={"transcriptapi_key": "k", "scrapecreators_key": "k"})
+    spent.append("transcriptapi.com")
+    upload(web, text="")
+    assert step(vids) and only(web)["status"] == "verified"
+    assert web.get("/api/videos").json()["spent"] == ["TranscriptAPI has no free credits left"]
+    assert sum("transcriptapi.com" in u for u in calls) == 1      # not asked again
+    spent.append("scrapecreators.com")
+    upload(web, text="", link="https://youtu.be/bbbbbbbbbbb")      # clears the pause: the person may have changed something
+    assert not step(vids) and only(web)["status"] == "waiting"
+    assert "ScrapeCreators has no free credits left" in web.get("/api/videos").json()["blocked"]
+
+
+def test_finished_games_go_to_github_once(web, vids, monkeypatch):
+    sent = []
+    monkeypatch.setattr(v.httpx, "get", lambda *a, **k: Reply(404))
+    monkeypatch.setattr(v.httpx, "put", lambda url, json, **k: sent.append((url, json)) or Reply(codes.pop(0)))
+    codes = [403, 201]
+    answer(monkeypatch, game())
+    web.put("/api/videos/config", json={"github_token": "t"})
+    upload(web)
+    step(vids)
+    step(vids)
+    assert "may not write" in web.get("/api/videos").json()["upload_error"] and not only(web)["uploaded"]
+    vids.resume()
+    step(vids)
+    step(vids)
+    assert only(web)["uploaded"] and len(sent) == 2
+    assert sent[1][0].endswith("/contents/dataset/games/youtube/abcdefghijk.json") and "[skip ci]" in sent[1][1]["message"]
+    assert json.loads(base64.b64decode(sent[1][1]["content"]))["winner"] == "Prof"
+
+
+def test_claude_reads_the_transcript(web, vids, claude, monkeypatch):
+    """Through the real Claude Code program, with a stand-in for Anthropic's servers."""
+    g = game()
+    monkeypatch.setattr(dk, "lookup_cards", lambda names: [{"name": n, "colors": "WUBRG"} for n in names])
+    claude.SCRIPT[:] = [([{"type": "tool_use", "id": "toolu_1", "name": "StructuredOutput", "input": g}], "tool_use"), claude.text("done")]
+    upload(web, text="@/etc/hostname " + GAME_TALK)
+    assert step(vids) and only(web)["status"] == "verified", only(web)
+    asked = claude.REQUESTS[0]
+    assert [t["name"] for t in asked["tools"]] == ["StructuredOutput"]
+    assert "@/etc/hostname I untap" in json.dumps(asked["messages"])
+    claude.SCRIPT[:] = [("rate_limit_error", 429)]
+    web.post("/api/videos/abcdefghijk/retry")
+    assert not step(vids) and "limit is used up" in web.get("/api/videos").json()["blocked"]

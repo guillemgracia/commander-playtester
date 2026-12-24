@@ -23,6 +23,7 @@ from .matches import Matches
 from .runner import Engine, Runner
 from .stats import by_players, stand_ins, summarize
 from .sync import Sync
+from .videos import Videos, routes as video_routes
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -37,6 +38,7 @@ matches = Matches(db, DATA, os.environ.get("GAME_LIBRARY") or Path(__file__).par
 runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S", "900")), matches)
 sync = Sync(db, int(os.environ.get("SYNC_HOUR", "4")))
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
+videos = Videos(db, DATA, agent)
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 
@@ -45,10 +47,12 @@ STATIC = Path(__file__).parent.parent / "static"
 async def lifespan(_):
     runner.start()
     sync.start()
+    videos.start()
     yield
 
 
 app = FastAPI(title="Commander playtester", lifespan=lifespan)
+app.include_router(video_routes(videos))
 app.add_middleware(GZipMiddleware, minimum_size=20_000)
 
 

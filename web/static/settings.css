@@ -1,0 +1,14 @@
+#side footer a{display:grid;place-items:center;min-height:44px;border-radius:8px;background:#ffffff14;color:var(--side-ink);font-weight:600;text-decoration:none}
+#side footer a:hover{background:#ffffff26}#side footer a[aria-current=page]{background:var(--side-ink);color:#1d1829}
+.set{max-width:860px}.set h2{font-size:34px;line-height:1.1}
+.set .form{align-items:start}.set .form p{align-self:end}
+.set h4{margin:0;font-size:17px;grid-column:1/-1}
+.set .save{position:sticky;bottom:0;background:var(--bg);padding:12px 0;margin-top:20px;border-top:1px solid var(--line);z-index:2}
+.set label small{display:block;font-weight:400;color:var(--dim);margin-top:4px}
+.set label.check small{margin:0}
+.videos{list-style:none;margin:0;padding:0}
+.videos li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 16px;padding:12px 0;border-top:1px solid var(--line)}
+.videos strong{overflow-wrap:anywhere}.videos .row{grid-column:1/-1;gap:18px;font-size:15px}
+.videos .row button.link{padding:6px 0}
+.state{font-size:14px;font-weight:600;white-space:nowrap}.state.verified{color:light-dark(#1f7a43,#7fd6a0)}.state.failed,.state.review{color:var(--bad)}.state.skipped,.state.waiting{color:var(--dim)}
+#videos>p{margin:12px 0}

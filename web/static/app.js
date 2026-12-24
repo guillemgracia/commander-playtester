@@ -5,6 +5,8 @@ const BRACKET = {1: 'Exhibition', 2: 'Core', 3: 'Upgraded', 4: 'Optimized', 5: '
 const BASIC = /^(Snow-Covered )?(Plains|Island|Swamp|Mountain|Forest|Wastes)$/;
 const USE = {all: 'All', used: 'Used', theory: 'Theorycrafted'};
 let use = USE[localStorage.use] ? localStorage.use : 'all';
+const PAGES = {};     // pages that aren't a deck, by hash: {draw(force)}. settings.js fills it
+let page = null;
 let decks = [], status = {}, current = null, openRun = null, drawn = '';
 
 // Builds elements; strings always become text, never markup.
@@ -343,7 +345,7 @@ async function pollChat() {
     if (c.partial) rows.push(h('div', {class: 'msg assistant'}, ...prose(c.partial)));
     if (c.busy) rows.push(h('p', {class: 'did'}, (c.doing || 'Writing') + '…'));
     if (c.error) rows.push(h('p', {class: 'bad'}, c.error));
-    if (!c.enabled) rows.push(h('p', {}, 'The chat needs your Claude account. Run "claude setup-token" on a computer with Claude Code, add the token to the stack in Portainer as CLAUDE_CODE_OAUTH_TOKEN and redeploy.'));
+    if (!c.enabled) rows.push(h('p', {}, 'The chat needs your Claude account. Run "claude setup-token" on a computer with Claude Code and add the token under Settings.'));
     else if (!rows.length) rows.push(h('p', {class: 'dim'}, 'The agent sees this deck, its playtests and your collection. Tell it what you want: a theme, a power level, a budget, cards that must stay.'));
     log.replaceChildren(...rows);
     if (atEnd || first) log.scrollTop = log.scrollHeight;
@@ -456,17 +458,19 @@ async function refresh(force) {
   catch { $('#engine').textContent = 'The app is not answering'; return; }
   drawSide();
   if (Matches.open) return;
-  if (current) {
+  if (page) await page.draw(force);
+  else if (current) {
     try { await drawDeck(force); } catch { current = null; location.hash = ''; }
   } else if (force || drawn !== 'empty' + status.username + decks.length) { drawn = 'empty' + status.username + decks.length; drawEmpty(); }
 }
 function route() {
   const m = location.hash.match(/^#\/deck\/(\d+)$/);
+  page = PAGES[location.hash] || null;
   current = m ? +m[1] : null; openRun = null; drawn = ''; chatDrawn = '';
   $('#main').scrollTop = 0; scrollTo(0, 0);
   Matches.route(location.hash);
   if (chatOpen) current ? pollChat() : toggleChat(false);
-  refresh(true).then(() => { if (current && innerWidth <= 760) $('#main').scrollIntoView(); });
+  refresh(true).then(() => { if ((current || page) && innerWidth <= 760) $('#main').scrollIntoView(); });
 }
 $('#dialog').addEventListener('close', () => { openRun = null; });
 $('#filter').addEventListener('input', drawSide);
@@ -476,4 +480,4 @@ $('#add').addEventListener('click', showAdd);
 $('#dialog').addEventListener('click', e => { if (e.target === e.currentTarget) close(); });
 addEventListener('hashchange', route);
 setInterval(() => { if (!document.hidden) refresh(false); }, 4000);
-route();
+addEventListener('DOMContentLoaded', route);     // after the other scripts have added their pages

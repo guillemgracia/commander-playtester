@@ -13,7 +13,7 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}   # deck chat on your own Claude plan, from `claude setup-token`
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}   # or an API key, billed per use; the plan goes first
       AGENT_MODEL: ${AGENT_MODEL:-claude-sonnet-5-6}
-      ENGINE_URL: http://engine:8081
+      ENGINE_URL: http://engine:8081             # channels, transcript keys and the GitHub token are set in the app, under Settings
     volumes:
       - data:/data
   engine:
