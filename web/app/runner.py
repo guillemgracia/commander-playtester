@@ -174,7 +174,8 @@ class Runner:
         return dk.to_dck(name, cards, renames), missing
 
     def ability(self, name, snapshot):
-        """How well the AI can play a deck: {knows: percent, weak: names, lacks: names}. None when unknown."""
+        """How well the AI can play a deck: {knows: percent, weak: names, lacks: names, commander: the
+        commanders among those, which matter far more than one card in 100}. None when unknown."""
         if time.time() < self.silent and time.time() > self.checked.get(snapshot, (0,))[0]:
             return None
         try:
@@ -186,7 +187,8 @@ class Runner:
             return None
         cards = self.db.cards(snapshot)
         lacks = {c["name"] for c in cards if dk.forge_name(c) in lacks}
-        return {"knows": share(cards, {*weak, *lacks}), "weak": weak, "lacks": sorted(lacks)}
+        return {"knows": share(cards, {*weak, *lacks}), "weak": weak, "lacks": sorted(lacks),
+                "commander": [c["name"] for c in cards if c["commander"] and c["name"] in {*weak, *lacks}]}
 
     def prepare(self, run):
         hero = self.db.one("SELECT * FROM decks WHERE id=?", run["deck_id"])

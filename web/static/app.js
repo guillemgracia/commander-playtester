@@ -56,7 +56,7 @@ function drawSide() {
   }
   const deck = d => h('button', {class: 'deck', 'aria-current': String(d.id === current), onclick: () => { location.hash = '#/deck/' + d.id; }},
     art(d), h('span', {}, h('strong', {}, d.name), h('small', {}, d.problems.length ? 'Unfinished: ' + d.problems[0].replace('The deck has ', '') : d.commanders.join(' + '))),
-    h('span', {class: 'nums'}, d.ai && h('small', {class: d.ai.knows < 100 ? '' : 'full', title: KNOWS}, `AI ${d.ai.knows}%`), d.games ? h('b', {title: 'Won, over ' + many(d.games, 'game')}, `Won ${pct(d.win_rate)}`) : ''));
+    h('span', {class: 'nums'}, d.ai && h('small', {class: d.ai.knows < 100 ? '' : 'full', title: d.ai.commander.length ? ability(d) : KNOWS}, `AI ${d.ai.knows}%${d.ai.commander.length ? ' !' : ''}`), d.games ? h('b', {title: 'Won, over ' + many(d.games, 'game')}, `Won ${pct(d.win_rate)}`) : ''));
   const list = [...groups].filter(([, l]) => l.length).flatMap(([title, l]) => [h('h2', {}, title, h('span', {}, l.length)), ...l.map(deck)]);
   const top = $('#decks').scrollTop;
   $('#decks').replaceChildren(...(list.length || !decks.length ? list : [h('p', {class: 'none'}, q ? 'No deck matches' : 'No decks in use')]));
@@ -137,7 +137,7 @@ function runForm(d) {
       await refresh(true);
     } catch (x) { err.textContent = x.message; go.disabled = false; }
   }}, h('label', {}, 'Games', games), h('label', {}, 'Opponents', mode), level, h('label', {}, 'Your deck is played by', ai), h('label', {}, 'Opponents are played by', oai),
-    about, d.ai && h('p', {class: 'dim small wide'}, ability(d) + (d.ai.weak.length ? ' Its results may come out lower than the deck deserves.' : '')), ...opp, h('label', {class: 'check wide'}, sub, 'Replace cards Forge does not have with basic lands'), h('div', {class: 'row wide'}, go), err);
+    about, d.ai && h('p', {class: 'dim small wide'}, ability(d) + (d.ai.weak.length && !d.ai.commander.length ? ' Its results may come out lower than the deck deserves.' : '')), ...opp, h('label', {class: 'check wide'}, sub, 'Replace cards Forge does not have with basic lands'), h('div', {class: 'row wide'}, go), err);
 }
 
 const RUN = {preparing: 'Preparing', running: 'Playing', done: 'Finished', stopped: 'Stopped', failed: 'Could not start'};
@@ -202,9 +202,10 @@ const aiMark = (c, cls = '') => (c.weak || c.lacks) && h('span', {class: 'weak' 
 // "The playtest AI can play 97% of this deck. It plays 2 cards badly and Forge lacks 1."
 function ability(d) {
   if (!d.ai) return '';
-  const {knows, weak, lacks} = d.ai;
+  const {knows, weak, lacks, commander} = d.ai;
   return `The playtest AI can play ${knows}% of this deck. ` + (knows === 100 && !weak.length && !lacks.length ? 'None of its cards is known to cause trouble.'
-    : [weak.length && `It plays ${many(weak.length, 'card')} badly and often leaves ${weak.length === 1 ? 'it' : 'them'} in hand.`, lacks.length && `Forge does not have ${lacks.join(', ')}.`].filter(Boolean).join(' '));
+    : [weak.length && `It plays ${many(weak.length, 'card')} badly and often leaves ${weak.length === 1 ? 'it' : 'them'} in hand.`, lacks.length && `Forge does not have ${lacks.join(', ')}.`,
+      commander.length && `That includes the commander, ${commander.join(' and ')}, so expect much worse results than ${knows}% suggests.`].filter(Boolean).join(' '));
 }
 function face(c) {
   const src = image(c.uid), label = c.qty > 1 ? c.qty + ' ' + c.name : c.name;
