@@ -5,7 +5,7 @@
  --mark:#f2b441;--bad:light-dark(#a8261c,#ff9a8f)}
 [hidden]{display:none!important}
 *{box-sizing:border-box;min-width:0}
-html,body{height:100%}
+html{height:100%}body{min-height:100%}
 body{margin:0;display:grid;grid-template-columns:300px minmax(0,1fr);background:var(--bg);color:var(--ink);
  font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 h1,h2,h3,p{margin:0}
@@ -91,7 +91,8 @@ main>*{max-width:1500px}
 .card.blank{border:1px solid var(--line);padding:6px 10px;font-size:14px}
 .card:focus-visible{outline:3px solid var(--mark);outline-offset:-3px}
 .stacks .card+.card{margin-top:-121%;box-shadow:0 -2px 5px #0007}
-@media(hover:hover){.stacks .card{transition:margin .12s}.stacks .card:hover+.card{margin-top:4px}}
+/* The cards below slide down with a transform, never a margin: a taller pile makes the browser move piles between columns, away from the mouse. */
+@media(hover:hover){.stacks{padding-bottom:180px}.stacks .pile:hover{position:relative;z-index:1}.stacks .card{transition:transform .12s}.stacks .card:hover~.card{transform:translateY(86.84%)}}
 @media(prefers-reduced-motion:reduce){.stacks .card{transition:none}}
 .qty{position:absolute;top:3%;right:5%;background:#15121c;color:#fff;border-radius:6px;padding:0 8px;font-weight:700;font-size:14px}
 .missing{position:absolute;left:0;top:0;width:7px;height:13%;background:var(--mark)}
