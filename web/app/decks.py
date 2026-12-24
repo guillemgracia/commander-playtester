@@ -9,6 +9,7 @@ import json
 import re
 import time
 import unicodedata
+from urllib.parse import unquote
 
 import httpx
 
@@ -25,19 +26,24 @@ class DeckError(Exception):
     """A problem the person can read and act on."""
 
 
+class Missing(DeckError):
+    """The other site answered, and it has no such thing."""
+
+
 def snapshot_hash(cards):
     key = sorted((c["name"], c["qty"], bool(c["commander"])) for c in cards)
     return hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16]
 
 
-def fetch_json(url, what, params=None):
-    for attempt in range(3):
+def fetch_json(url, what, params=None, attempts=3):
+    for attempt in range(attempts):
+        pause = 2 * 2 ** attempt
         try:
             r = httpx.get(url, params=params, timeout=30, follow_redirects=True,
                           headers={"User-Agent": "commander-playtester/1.0", "Accept": "application/json"})
         except httpx.HTTPError as e:
-            if attempt == 2:
-                raise DeckError(f"Could not reach {what}: {e}") from e
+            if attempt == attempts - 1:
+                raise DeckError(f"Could not reach {what}: {e or type(e).__name__}") from e
         else:
             if r.status_code == 200:
                 try:
@@ -45,10 +51,12 @@ def fetch_json(url, what, params=None):
                 except ValueError as e:
                     raise DeckError(f"{what} did not answer with JSON") from e
             if r.status_code in (403, 404):
-                raise DeckError(f"{what} was not found, or it is private")
-            if attempt == 2:
+                raise Missing(f"{what} was not found, or it is private")
+            if attempt == attempts - 1:
                 raise DeckError(f"{what} answered with error {r.status_code}")
-        time.sleep(2 * (attempt + 1))
+            if r.headers.get("retry-after", "").isdigit():
+                pause = max(pause, min(int(r.headers["retry-after"]), 60))
+        time.sleep(pause)
 
 
 # ---------- Archidekt
@@ -58,17 +66,33 @@ def archidekt_id(link):
     return m.group(1) if m else None
 
 
+def archidekt_user(text):
+    """The user a name or a profile, deck list or collection link stands for, as {id, name}."""
+    text = text.strip()
+    by_id = re.search(r"archidekt\.com/(?:api/)?(?:collection|user|users)/(?:v2/)?(\d+)", text)
+    if by_id:
+        data = fetch_json(f"https://archidekt.com/api/users/{by_id.group(1)}/", "That Archidekt user")
+        return {"id": data["id"], "name": data["username"]}
+    link = re.search(r"archidekt\.com/u/([^/?#]+)", text)
+    name = unquote(link.group(1)) if link else text
+    data = fetch_json("https://archidekt.com/api/users/", "The Archidekt user list", {"username": name})
+    for u in data.get("results") or []:
+        if u["username"].lower() == name.lower():
+            return {"id": u["id"], "name": u["username"]}
+    raise Missing(f"Archidekt has no user called {name}")
+
+
 def archidekt_list(username):
-    """Public Commander decks of a user, as {id, updated, theorycrafted}."""
+    """Public Commander decks of a user, as {id, name, updated, theorycrafted}."""
     found, page = [], 1
     while page <= 40:
-        data = fetch_json(f"{ARCHIDEKT}/v3/", "Your Archidekt deck list",
+        data = fetch_json(f"{ARCHIDEKT}/v3/", f"The Archidekt deck list of {username}",
                           {"ownerUsername": username, "pageSize": 50, "page": page})
         for d in data.get("results", []):
             owner = (d.get("owner") or {}).get("username", "")
             # Archidekt ignores filters it does not know and then lists everyone's decks.
             if owner.lower() == username.lower() and d.get("deckFormat") == COMMANDER_FORMAT:
-                found.append({"id": str(d["id"]), "owner_id": d["owner"].get("id"), "updated": d.get("updatedAt"),
+                found.append({"id": str(d["id"]), "name": d.get("name") or str(d["id"]), "owner_id": d["owner"].get("id"), "updated": d.get("updatedAt"),
                               "theorycrafted": bool(d.get("theorycrafted"))})
         if not data.get("next"):
             return found
@@ -155,7 +179,7 @@ def archidekt_collection(user_id, progress=lambda done, total: None):
     owned, infos, page, seen = {}, {}, 1, 0
     while True:
         data = fetch_json(f"https://archidekt.com/api/collection/{user_id}/",
-                          "Your Archidekt collection", {"page": page})
+                          "The Archidekt collection", {"page": page}, attempts=6)
         rows = data.get("results") or []
         for row in rows:
             info = card_info(row["card"])
@@ -222,14 +246,48 @@ def edhrec_slug(name):
     return re.sub(r"[^a-z0-9]+", "-", re.sub(r"['’,.!?\"]", "", name)).strip("-")
 
 
-def edhrec_popular():
-    """Slugs of popular commanders, used to draw random opponents."""
+def edhrec_popular(pages=4):
+    """Slugs of popular commanders, 100 a page, used to draw random opponents."""
     data = fetch_json(f"{EDHREC}/commanders/year.json", "EDHREC's list of commanders")
     lists = data.get("container", {}).get("json_dict", {}).get("cardlists", [])
     slugs = [v["sanitized"] for cl in lists for v in cl.get("cardviews", []) if v.get("sanitized")]
     if not slugs:
         raise DeckError("EDHREC changed its list of commanders, so random opponents are unavailable")
-    return slugs
+    more = next((cl["more"] for cl in lists if cl.get("more")), None)
+    for _ in range(pages - 1):
+        if not more:
+            break
+        try:
+            data = fetch_json(f"{EDHREC}/{more}", "EDHREC's list of commanders")
+        except DeckError:
+            break       # the first page is enough to play
+        slugs += [v["sanitized"] for v in data.get("cardviews") or [] if v.get("sanitized")]
+        more = data.get("more")
+    return list(dict.fromkeys(slugs))
+
+
+def game_changers():
+    """Names on the current Game Changers list."""
+    names, page = set(), 1
+    while page < 10:
+        data = fetch_json("https://archidekt.com/api/cards/scryfall/", "Archidekt's card search",
+                          {"search": "is:gamechanger", "page": page})
+        names |= {c["oracleCard"]["name"] for c in data.get("results") or []}
+        if not data.get("next"):
+            break
+        page += 1
+    return names
+
+
+def fits_bracket(deck, bracket, changers):
+    """Whether an EDHREC average really stands for its bracket. EDHREC averages whatever people filed
+    there: some low-bracket averages hold Game Changers, and some come from a handful of decks."""
+    if bracket is None:
+        return True
+    if deck.get("samples") is not None and deck["samples"] < (30 if bracket == 1 else 100):
+        return False
+    allowed = 0 if bracket < 3 else 3 if bracket == 3 else 100
+    return sum(c["name"] in changers for c in deck["cards"]) <= allowed
 
 
 def edhrec_deck(slug, bracket=None):
@@ -247,7 +305,7 @@ def parse_edhrec(data, slug, bracket):
     view = data.get("container", {}).get("json_dict", {}).get("card") or {}
     deck = data.get("deck")
     if not isinstance(deck, dict) or not deck.get("commander") or not isinstance(deck.get("cards"), dict):
-        raise DeckError(f"EDHREC has no average deck for {slug}")
+        raise Missing(f"EDHREC has no average deck for {slug}")
     commanders = deck["commander"]
     colors = "".join(c for c in view.get("color_identity") or [] if c in BASICS)
 
@@ -258,7 +316,8 @@ def parse_edhrec(data, slug, bracket):
     cards += [card(n, qty, kind) for kind, rows in deck["cards"].items() for n, qty in rows if n not in commanders]
     images = view.get("image_uris") or []
     art = images[0].get("art_crop") if images and isinstance(images[0], dict) else None
-    return finish({"source": "edhrec", "source_id": f"{slug}/{bracket or 'any'}",
+    samples = (data.get("bracket_counts") or {}).get(str(bracket)) if bracket else None
+    return finish({"source": "edhrec", "samples": samples, "source_id": f"{slug}/{bracket or 'any'}",
                    "name": " + ".join(commanders), "owner": "EDHREC average", "art": art,
                    "bracket": bracket, "updated": None}, cards)
 

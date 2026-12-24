@@ -48,8 +48,10 @@ function art(d) {
 function drawSide() {
   const q = $('#filter').value.toLowerCase();
   const hit = d => (d.name + ' ' + d.commanders.join(' ')).toLowerCase().includes(q);
-  const group = (title, kind) => {
-    const list = decks.filter(d => d.kind === kind && hit(d) && (kind !== 'mine' || use === 'all' || d.theorycrafted === (use === 'theory')));
+  const users = (status.users || []).filter(u => u !== status.username);
+  const from = d => d.kind === 'other' && d.source === 'archidekt' && users.find(u => u.toLowerCase() === (d.owner || '').toLowerCase());
+  const group = (title, kind, user) => {
+    const list = decks.filter(d => d.kind === kind && hit(d) && (from(d) || undefined) === user && (kind !== 'mine' || use === 'all' || d.theorycrafted === (use === 'theory')));
     return list.length ? [title && h('h2', {}, title), ...list.map(d =>
       h('button', {class: 'deck', 'aria-current': String(d.id === current), onclick: () => { location.hash = '#/deck/' + d.id; }},
         art(d), h('span', {}, h('strong', {}, d.name), h('small', {}, d.problems.length ? 'Unfinished: ' + d.problems[0].replace('The deck has ', '') : d.commanders.join(' + '))),
@@ -63,15 +65,15 @@ function drawSide() {
   }
   const none = n.all && !n[use] ? h('p', {class: 'none'}, use === 'theory' ? 'No theorycrafted decks' : 'No used decks') : '';
   const top = $('#decks').scrollTop;
-  $('#decks').replaceChildren(none, ...group('', 'mine').filter(Boolean), ...group('Other decks', 'other'), ...group('EDHREC opponents', 'edhrec'));
+  $('#decks').replaceChildren(none, ...group('', 'mine').filter(Boolean), ...users.flatMap(u => group('Decks of ' + u, 'other', u)), ...group('Other decks', 'other'), ...group('EDHREC opponents', 'edhrec'));
   $('#decks').scrollTop = top;
   const s = status.sync || {};
-  $('#sync').disabled = !!s.running || !status.username;
+  $('#sync').disabled = !!s.running || !status.users?.length;
   $('#syncnote').className = s.error ? 'bad' : '';
   $('#syncnote').textContent = s.running ? 'Syncing with Archidekt' : s.error ? s.error : s.finished ? 'Synced ' + when(s.finished) : '';
   const c = status.collection || {};
   $('#collection').className = c.error ? 'bad' : '';
-  $('#collection').textContent = c.running ? `Reading your collection, ${c.done.toLocaleString()} of ${(c.total || 0).toLocaleString()}` : c.error ? c.error
+  $('#collection').textContent = c.running ? `Reading ${c.user === status.username ? 'your collection' : 'the collection of ' + c.user}, ${c.done.toLocaleString()} of ${(c.total || 0).toLocaleString()}` : c.error ? c.error
     : c.cards ? `Collection: ${c.cards.toLocaleString()} cards` : '';
   $('#engine').textContent = status.engine ? 'Forge ' + (status.engine.forge_version || '') + ' is ready' : 'The Forge engine is not answering';
 }
@@ -82,7 +84,7 @@ function drawEmpty() {
   if (!status.username) {
     const input = h('input', {id: 'username', required: true, autocomplete: 'off', value: status.username || ''});
     box.append(h('h2', {}, 'Load your decks'), h('p', {class: 'dim'}, 'Enter your Archidekt username. Your public Commander decks appear on the left and stay in sync every day.'),
-      h('form', {onsubmit: async e => { e.preventDefault(); await act(() => api('/settings', 'PUT', {username: input.value})); }},
+      h('form', {onsubmit: async e => { e.preventDefault(); await act(() => api('/archidekt/users', 'POST', {username: input.value})); }},
         h('label', {}, 'Archidekt username', input), h('button', {}, 'Load decks')));
   } else {
     box.append(h('h2', {}, decks.length ? 'Pick a deck' : 'No decks yet'), h('p', {class: 'dim'}, decks.length
@@ -125,7 +127,7 @@ function runForm(d) {
   const mode = h('select', {id: 'mode', onchange: () => { const own = mode.value === 'decks'; opp.forEach(o => { o.hidden = !own; }); level.hidden = own; }},
     h('option', {value: 'random'}, 'Random EDHREC decks'),
     others.length >= 3 && h('option', {value: 'decks'}, 'Decks I choose'));
-  const guess = d.bracket || d.estimate, bracket = h('select', {id: 'bracket'}, h('option', {value: ''}, 'Any'),
+  const guess = d.my_bracket || d.bracket || d.estimate, bracket = h('select', {id: 'bracket'}, h('option', {value: ''}, 'Any'),
     ...Object.entries(BRACKET).map(([n, t]) => h('option', {value: n, selected: +n === guess}, `${n}, ${t}`)));
   const level = h('label', {}, 'Opponents\' bracket', bracket);
   const games = h('input', {id: 'games', type: 'number', min: 1, max: 1000, value: localStorage.games || 20, required: true});
@@ -241,7 +243,7 @@ async function showCard(name) {
   try { c = await api('/card?name=' + encodeURIComponent(name)); } catch (e) { return dialog('', h('h3', {}, name), h('p', {}, e.message), cancel('Close')); }
   const src = image(c.uid);
   dialog('one', h('div', {class: 'detail'}, src && h('img', {src, alt: c.name}), h('div', {}, h('h3', {}, c.name), h('p', {class: 'dim'}, ...symbols(c.mana), ' ', c.type_line),
-    h('p', {class: 'rules'}, ...symbols(c.text)), h('p', {}, c.owned ? `You own ${c.owned}.` : c.owned === 0 ? 'Not in your collection.' : '', c.price ? ` From ${euro(c.price)} on Cardmarket.` : ''),
+    h('p', {class: 'rules'}, ...symbols(c.text)), h('p', {}, c.owned ? (c.owners.length === 1 && c.owners[0].user === status.username ? `You own ${c.owned}.` : `In the collection of ${c.owners.map(o => `${o.user === status.username ? 'you' : o.user} (${o.qty})`).join(', ')}.`) : c.owned === 0 ? 'Not in your collection.' : '', c.price ? ` From ${euro(c.price)} on Cardmarket.` : ''),
     c.game_changer && h('p', {}, 'Game Changer'),
     h('p', {class: 'row'}, h('a', {href: 'https://scryfall.com/search?q=' + encodeURIComponent('!"' + c.name + '"'), target: '_blank', rel: 'noreferrer'}, 'Open in Scryfall'), cancel('Close')))));
 }
@@ -363,7 +365,7 @@ async function drawDeck(force) {
   if (id !== current) return;
   const open = d.suggestions.filter(s => s.status === 'open').length;
   // Redraw only what changed, so a half-filled form and the scroll position survive polling.
-  const still = JSON.stringify([id, tab, d.name, d.problems, d.bracket, d.theorycrafted, tab === 'tests' ? [status.engine?.ais, status.engine?.ai_details, decks.length] : [d.cards, status.collection?.cards]]);
+  const still = JSON.stringify([id, tab, d.name, d.problems, d.bracket, d.my_bracket, d.theorycrafted, tab === 'tests' ? [status.engine?.ais, status.engine?.ai_details, decks.length] : [d.cards, status.collection?.cards]]);
   const live = JSON.stringify([open, tab === 'tests' ? [d.stats, d.runs, d.versions] : tab === 'suggestions' ? d.suggestions : 0]);
   if (!force && drawn === still + live) return;
   const same = !force && drawn.startsWith(still);
@@ -381,14 +383,16 @@ async function drawDeck(force) {
   }
   unpeek();
   const by = d.source === 'text' ? 'Pasted list' : d.owner ? 'by ' + d.owner : '';
-  const bracket = d.bracket ? `Bracket ${d.bracket}, ${BRACKET[d.bracket]}` : d.estimate && `Bracket ${d.estimate} by Game Changers count (${d.game_changers.length}), not set in Archidekt`;
+  const auto = d.bracket ? `${d.bracket}, ${BRACKET[d.bracket]}` + (d.source === 'archidekt' ? ' (from Archidekt)' : '') : d.estimate ? `${d.estimate}, a guess from ${many(d.game_changers.length, 'Game Changer')}` : 'Not set';
+  const bracket = h('label', {class: 'level'}, 'Bracket', h('select', {id: 'my-bracket', onchange: e => act(() => api(`/decks/${d.id}/bracket`, 'PUT', {bracket: +e.target.value || null}))},
+    h('option', {value: ''}, auto), ...Object.entries(BRACKET).map(([n, t]) => h('option', {value: n, selected: +n === d.my_bracket}, `${n}, ${t}`))));
   const body = h('div', {id: 'body'});
   if (tab === 'cards') body.append(cardList(d));
   if (tab === 'tests') body.append(h('section', {}, h('h3', {}, 'New playtest'), runForm(d)), results(), runs(), versions());
   if (tab === 'suggestions') body.append(suggestionList(d));
   $('#main').replaceChildren(h('div', {class: 'head'}, art(d), h('div', {}, h('h2', {}, d.name),
     h('p', {}, h('span', {class: 'pips'}, ...d.colors.map(c => h('span', {class: 'pip', style: 'background:' + PIP[c]}))), d.commanders.join(' + ')),
-    h('p', {class: 'dim small'}, [bracket, by, d.theorycrafted && 'Theorycrafted'].filter(Boolean).join(' · ')),
+    h('p', {class: 'dim small'}, [by, d.theorycrafted && 'Theorycrafted'].filter(Boolean).join(' · ')), bracket,
     d.problems.length ? h('p', {class: 'bad small'}, d.problems.join('. ')) : '',
     h('p', {class: 'small row'}, d.source === 'archidekt' && h('a', {href: 'https://archidekt.com/decks/' + d.source_id, target: '_blank', rel: 'noreferrer'}, 'Open in Archidekt'),
       d.kind !== 'mine' || d.source === 'text' ? h('button', {class: 'link', onclick: () => ask('Remove ' + d.name + ' from the list?', 'Remove', async () => {
@@ -414,15 +418,18 @@ async function showRun(id) {
   let r;
   try { r = await api('/runs/' + id); } catch { return; }
   if (openRun !== id) return;
+  const seat = x => x.name + (x.bracket ? ` (bracket ${x.bracket})` : '');
   const row = g => {
     const res = g.result, live = {waiting: 'Waiting', sent: 'Playing', stopped: 'Stopped', failed: 'Failed'}[g.status];
-    const won = res && (res.timed_out ? 'Over the time limit' : res.winner === null || res.winner === undefined ? 'Draw' : g.seats[res.winner].name + (res.winner === g.hero ? ' (you)' : ''));
-    return h('tr', {}, h('td', {}, g.idx + 1), h('td', {}, won || live, g.error && h('div', {class: 'bad small'}, g.error)), h('td', {}, res ? Math.max(...res.seats.map(s => s.own_turns || 0)) || '' : ''),
-      h('td', {class: 'small'}, g.seats.filter((_, i) => i !== g.hero).map(s => s.name).join(', ')),
-      h('td', {class: 'row'}, g.replay && h('a', {href: '#/match/forge:' + g.id, onclick: close}, 'Watch'), g.has_log ? h('button', {class: 'link', onclick: () => showLog(g.id, id)}, 'Log') : ''));
+    const mine = res && !res.timed_out && res.winner === g.hero;
+    const end = !res ? live : res.timed_out ? 'Over the time limit' : res.winner === null || res.winner === undefined ? 'Draw' : mine ? 'You won' : g.seats[res.winner].name + ' won';
+    const turns = res ? Math.max(...res.seats.map(s => s.own_turns || 0)) : 0;
+    return h('li', {}, h('span', {class: 'n dim'}, g.idx + 1), h('div', {}, h('p', {}, h('strong', {class: mine ? 'won' : ''}, end), turns ? h('span', {class: 'dim small'}, ` in turn ${turns}`) : ''),
+      h('p', {class: 'dim small'}, 'Against ' + g.seats.filter((_, i) => i !== g.hero).map(seat).join(', ')), g.error && h('p', {class: 'bad small'}, g.error)),
+      h('div', {class: 'row'}, g.replay && h('a', {href: '#/match/forge:' + g.id, onclick: close}, 'Watch'), g.has_log ? h('button', {class: 'link', onclick: () => showLog(g.id, id)}, 'Log') : ''));
   };
-  dialog('log', h('h3', {}, `Playtest from ${when(r.created)}`), h('div', {class: 'scroll'}, h('table', {}, h('thead', {}, h('tr', {}, ...['Game', 'Winner', 'Turns', 'Opponents', ''].map(t => h('th', {}, t)))),
-    h('tbody', {}, ...r.game_list.map(row)))), r.game_list.length ? '' : h('p', {class: 'dim'}, r.note || 'The games are being prepared.'), cancel('Close'));
+  dialog('log', h('h3', {}, `Playtest from ${when(r.created)}`), h('ol', {class: 'games'}, ...r.game_list.map(row)),
+    r.game_list.length ? '' : h('p', {class: 'dim'}, r.note || 'The games are being prepared.'), cancel('Close'));
 }
 async function showLog(id, run) {
   const text = await (await fetch(`/api/games/${id}/log`)).text();

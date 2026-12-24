@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS decks(
   id INTEGER PRIMARY KEY,
   source TEXT NOT NULL,            -- archidekt | text | edhrec
   source_id TEXT,
-  kind TEXT NOT NULL,              -- mine | other | edhrec
+  kind TEXT NOT NULL,              -- mine | other | edhrec | pool (drawn as a random opponent, not listed)
   name TEXT NOT NULL,
   owner TEXT,
   art TEXT,
@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS decks(
   snapshot TEXT NOT NULL,          -- current card list
   archived INTEGER NOT NULL DEFAULT 0,
   theorycrafted INTEGER NOT NULL DEFAULT 0,
+  my_bracket INTEGER,              -- set in this app, goes before the one from the source
   UNIQUE(source, source_id)
 );
 CREATE TABLE IF NOT EXISTS snapshots(
@@ -66,7 +67,13 @@ CREATE TABLE IF NOT EXISTS cards(    -- what is known about each card, by name
   info TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS cards_front ON cards(front);
-CREATE TABLE IF NOT EXISTS collection(name TEXT PRIMARY KEY COLLATE NOCASE, qty INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS owned(    -- one collection per Archidekt user
+  name TEXT NOT NULL COLLATE NOCASE,
+  user TEXT NOT NULL COLLATE NOCASE,
+  qty INTEGER NOT NULL,
+  PRIMARY KEY(name, user)
+);
+CREATE VIEW IF NOT EXISTS collection AS SELECT name, SUM(qty) AS qty FROM owned GROUP BY name;
 CREATE TABLE IF NOT EXISTS suggestions(
   id INTEGER PRIMARY KEY,
   deck_id INTEGER NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
@@ -110,9 +117,19 @@ class DB:
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA journal_mode=WAL")
         self.con.execute("PRAGMA foreign_keys=ON")
+        old = self.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection'")
+        if old:         # up to 2026-12 there was a single collection
+            self.con.execute("ALTER TABLE collection RENAME TO collection_before")
         self.con.executescript(SCHEMA)
-        if "theorycrafted" not in [r["name"] for r in self.con.execute("PRAGMA table_info(decks)")]:
+        columns = [r["name"] for r in self.con.execute("PRAGMA table_info(decks)")]
+        if "theorycrafted" not in columns:
             self.con.execute("ALTER TABLE decks ADD COLUMN theorycrafted INTEGER NOT NULL DEFAULT 0")
+        if "my_bracket" not in columns:
+            self.con.execute("ALTER TABLE decks ADD COLUMN my_bracket INTEGER")
+        if self.one("SELECT 1 FROM sqlite_master WHERE name='collection_before'"):
+            if self.get_setting("username"):
+                self.run("INSERT OR IGNORE INTO owned SELECT name, ?, qty FROM collection_before", self.get_setting("username"))
+            self.con.execute("DROP TABLE collection_before")
 
     def all(self, sql, *args):
         with self.lock:
@@ -153,6 +170,11 @@ class DB:
         row = self.one("SELECT SUM(qty) n FROM collection WHERE name=?1 OR name IN"
                        " (SELECT name FROM cards WHERE front=?1)", name)
         return row["n"] or 0
+
+    def owners(self, name):
+        """Whose collections hold a card: [{user, qty}]."""
+        return self.all("SELECT user, SUM(qty) qty FROM owned WHERE name=?1 OR name IN"
+                        " (SELECT name FROM cards WHERE front=?1) GROUP BY user HAVING SUM(qty)>0 ORDER BY user", name)
 
     def save_deck(self, deck, kind):
         """Insert or update a deck from an importer. Returns its id."""

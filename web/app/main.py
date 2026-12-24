@@ -98,7 +98,7 @@ def public_deck(d):
     commanders = [c for c in cards if c["commander"]]
     identity = {x for c in commanders for x in c["colors"]}
     s = summarize(games_of(d["id"], d["snapshot"]))
-    return {**{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket")},
+    return {**{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket", "my_bracket")},
             "commanders": [c["name"] for c in commanders],
             "colors": [x for x in "WUBRG" if x in identity],
             "theorycrafted": bool(d["theorycrafted"]),
@@ -117,31 +117,90 @@ def healthz():
 def status():
     return {"username": db.get_setting("username"), "sync": sync.state,
             "collection": {**sync.collection, "cards": db.one("SELECT COALESCE(SUM(qty),0) n FROM collection")["n"]},
-            "engine": engine.health()}
+            "users": [u["name"] for u in sync.users()], "engine": engine.health()}
 
 
-class Settings(BaseModel):
-    username: str = Field(min_length=1, max_length=80)
+class NewUser(BaseModel):
+    username: str = Field(min_length=1, max_length=200)
 
 
-@app.put("/api/settings")
-def settings(body: Settings):
-    db.set_setting("username", body.username.strip())
+class UserChange(BaseModel):
+    collection: bool | None = None
+    follow: bool | None = None
+    picks: list[str] | None = Field(None, max_length=5000)
+
+
+@app.get("/api/archidekt/users")
+def list_users():
+    cards = {r["user"].lower(): r["n"] for r in db.all("SELECT user, SUM(qty) n FROM owned GROUP BY user")}
+    reading = sync.collection["user"] if sync.collection["running"] else None
+    return [{"name": u["name"], "me": sync.is_me(u["name"]), "follow": u["follow"], "decks": len(sync.decks_of(u, sync.is_me(u["name"]))),
+             "error": u["error"], "collection": u["collection"], "cards": cards.get(u["name"].lower(), 0), "collected": u["collected"],
+             "collection_error": u["collection_error"], "reading": u["name"] == reading and
+             {k: sync.collection[k] for k in ("done", "total")}} for u in sync.users()]
+
+
+@app.post("/api/archidekt/users", status_code=201)
+def add_user(body: NewUser):
+    u = sync.add_user(body.username)
     sync.trigger()
+    return {"name": u["name"], "me": sync.is_me(u["name"])}
+
+
+@app.get("/api/archidekt/users/{name}/decks")
+def user_decks(name: str):
+    """What can be picked: the public decks, and the ones added by link."""
+    u = need(sync.user(name))
+    listed = dk.archidekt_list(u["name"])
+    ids, held = {i["id"] for i in listed}, sync.decks_of(u, sync.is_me(name))
+    extra = [{"id": d["source_id"], "name": d["name"], "theorycrafted": bool(d["theorycrafted"]), "unlisted": True}
+             for d in held if d["source_id"] not in ids and d["source_id"] in u["picks"] + db.get_setting("linked", [])]
+    return {"follow": u["follow"], "decks": [
+        {**{k: i[k] for k in ("id", "name", "theorycrafted")}, "unlisted": False,
+         "picked": i["id"] in u["picks"] or (u["follow"] and i["id"] not in u["seen"])} for i in listed]
+        + [{**e, "picked": True} for e in extra]}
+
+
+@app.put("/api/archidekt/users/{name}")
+def change_user(name: str, body: UserChange):
+    u = need(sync.user(name))
+    if body.follow is not None:
+        sync.edit(name, lambda x: x.update(follow=body.follow))
+    if body.picks is not None:
+        sync.choose(name, body.picks)
+    if body.collection is not None and body.collection != u["collection"]:
+        sync.use_collection(name, body.collection)
+    if body.follow is not None or body.picks is not None:
+        sync.trigger()
+    return {"ok": True}
+
+
+@app.delete("/api/archidekt/users/{name}")
+def remove_user(name: str):
+    need(sync.user(name))
+    sync.remove_user(name)
+    return {"ok": True}
+
+
+@app.post("/api/archidekt/users/{name}/collection", status_code=202)
+def read_collection(name: str):
+    if not need(sync.user(name))["collection"]:
+        raise HTTPException(400, "That collection is switched off")
+    threading.Thread(target=sync.sync_collection, args=([name],), daemon=True).start()
     return {"ok": True}
 
 
 @app.post("/api/sync", status_code=202)
 def sync_now():
-    if not db.get_setting("username"):
-        raise HTTPException(400, "Set your Archidekt username first")
+    if not sync.users():
+        raise HTTPException(400, "Add your Archidekt user first")
     sync.trigger()
     return {"ok": True}
 
 
 @app.get("/api/decks")
 def list_decks():
-    return [public_deck(d) for d in db.all("SELECT * FROM decks WHERE archived=0 ORDER BY name COLLATE NOCASE")]
+    return [public_deck(d) for d in db.all("SELECT * FROM decks WHERE archived=0 AND kind!='pool' ORDER BY name COLLATE NOCASE")]
 
 
 class Import(BaseModel):
@@ -165,7 +224,9 @@ def import_deck(body: Import):
         if (deck["owner"] or "").lower() == (db.get_setting("username") or "").lower():
             kind = "mine"
         if kind == "mine":
-            db.set_setting("linked", sorted({*db.get_setting("linked", []), deck["source_id"]}))
+            sync.link([deck["source_id"]])
+        if kind == "other" or sync.is_me(deck["owner"] or ""):
+            sync.pick(deck["source_id"], deck["owner"])
     elif body.edhrec.strip():
         deck = dk.edhrec_deck(dk.edhrec_slug(body.edhrec), body.bracket)
         kind = "edhrec"
@@ -238,8 +299,19 @@ def delete_deck(deck_id: int):
     for r in db.all("SELECT id FROM runs WHERE deck_id=? AND status IN('preparing','running')", deck_id):
         runner.stop(r["id"])
     if d["source"] == "archidekt":
-        db.set_setting("linked", [i for i in db.get_setting("linked", []) if i != d["source_id"]])
+        sync.drop(d["source_id"])
     db.run("UPDATE decks SET archived=1 WHERE id=?", deck_id)
+    return {"ok": True}
+
+
+class Bracket(BaseModel):
+    bracket: int | None = Field(None, ge=1, le=5)
+
+
+@app.put("/api/decks/{deck_id}/bracket")
+def set_bracket(deck_id: int, body: Bracket):
+    need(db.one("SELECT id FROM decks WHERE id=?", deck_id))
+    db.run("UPDATE decks SET my_bracket=? WHERE id=?", body.bracket, deck_id)
     return {"ok": True}
 
 
@@ -300,13 +372,7 @@ def card(name: str):
     if not info:
         db.save_cards(dk.lookup_cards([name]))
         info = db.card(name)
-    return {**need(info), "owned": db.owned(name)}
-
-
-@app.post("/api/collection/sync", status_code=202)
-def sync_collection():
-    threading.Thread(target=sync.sync_collection, args=(True,), daemon=True).start()
-    return {"ok": True}
+    return {**need(info), "owned": db.owned(name), "owners": db.owners(name)}
 
 
 def public_run(r):
@@ -355,7 +421,7 @@ def get_run(run_id: int):
     games = []
     for g in db.all("SELECT id,idx,seed,hero,seats,status,result,error,log IS NOT NULL has_log FROM games"
                     " WHERE run_id=? ORDER BY idx", run_id):
-        g["seats"] = [{"name": s["name"], "ai": s["ai"]} for s in json.loads(g["seats"])]
+        g["seats"] = [{"name": s["name"], "ai": s["ai"], "bracket": s.get("bracket")} for s in json.loads(g["seats"])]
         g["result"] = json.loads(g["result"]) if g["result"] else None
         g["replay"] = matches.replay_path(g).exists()
         games.append(g)
