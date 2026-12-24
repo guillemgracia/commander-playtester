@@ -24,6 +24,24 @@ def test_a_frame_finds_its_choice():
     assert choice_of(frames, 2, choices[:3], {"Seat1": 0}) is None      # one of the two casts is missing, so it could be either
 
 
+def test_a_frame_named_by_the_record_settles_it():
+    cards = {"1": {"name": "Zap"}, "2": {"name": "Imp"}}
+    def frame(kind, focus=(), source=None):
+        zones = {"stack": [{"id": focus[0], "source": source}]} if source else {}
+        return {"turn": 3, "kind": kind, "seat": 0, "focus": list(focus), "cards": {}, "zones": zones}
+    frames = [{**frame("turn"), "cards": cards}, frame("cast", ["1"]), frame("cast", ["1"]), frame("cast", ["2"]), frame("resolve", ["2"]),
+              frame("ability", ["a1"], "2"), frame("resolve", ["2"]), frame("ability", ["a2"], "2"), frame("ability", ["a3"], "2")]
+
+    def play(n, at, card):
+        return {"n": n, "frame": at, "seat": "Seat1", "decision": "play", "state": {"turn": 3}, "chosen": 1, "options": [{"id": 1, "card": card, "kind": "spell"}]}
+
+    def aim(n, at, **kw):
+        return {"n": n, "frame": at, "seat": "Seat1", "decision": "choose", "choose_kind": "target", "state": {"turn": 3}, "source": {"name": "Imp"}, "chosen": [1], **kw}
+    # the second Zap was a copy that nobody chose to cast; two triggers at once can't be told apart
+    choices = [play(1, 0, "Zap"), play(2, 2, "Imp"), aim(3, 2, play=2), aim(4, 3), aim(5, 6), aim(6, 6)]
+    assert [choice_of(frames, n, choices, {"Seat1": 0}) for n in range(9)] == [None, 1, None, 2, None, 4, None, None, None]
+
+
 def test_review_is_kept_with_the_match(web, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(dk, "lookup_cards", lambda names: [{**info(n), "type_line": "Artifact"} for n in names])
     run = play(web, "Mine", 1)
