@@ -130,6 +130,10 @@ class DB:
             if self.get_setting("username"):
                 self.run("INSERT OR IGNORE INTO owned SELECT name, ?, qty FROM collection_before", self.get_setting("username"))
             self.con.execute("DROP TABLE collection_before")
+        if not self.get_setting("pool_split"):      # until 2026-12 random opponents were listed like added decks
+            self.run("UPDATE decks SET kind='pool' WHERE kind='edhrec' AND id IN (SELECT json_extract(s.value,'$.deck_id')"
+                     " FROM games g JOIN runs r ON r.id=g.run_id, json_each(g.seats) s WHERE json_extract(r.opponents,'$.mode')='random')")
+            self.set_setting("pool_split", True)
 
     def all(self, sql, *args):
         with self.lock:

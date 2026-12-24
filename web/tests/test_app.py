@@ -437,3 +437,15 @@ def test_own_bracket(web, monkeypatch):
     assert web.put(f"/api/decks/{deck}/bracket", json={"bracket": 4}).status_code == 200
     assert web.get(f"/api/decks/{deck}").json()["my_bracket"] == 4
     assert web.put(f"/api/decks/{deck}/bracket", json={"bracket": 9}).status_code == 422
+
+
+def test_random_opponents_of_older_versions_leave_the_list(tmp_path):
+    from app.db import DB
+    db = DB(tmp_path / "o.db")
+    cards = [{"name": "Boss", "qty": 1, "commander": True}]
+    drawn, added = (db.save_deck(dk.finish({"source": "edhrec", "source_id": n, "name": n}, cards), "edhrec") for n in ("drawn", "added"))
+    run = db.run("INSERT INTO runs(deck_id,snapshot,created,games,ai,opponent_ai,opponents,seed,status) VALUES(?,'',0,1,'','','{\"mode\":\"random\"}',1,'done')", added)
+    db.run("INSERT INTO games(run_id,idx,seed,hero,seats,status) VALUES(?,0,1,0,?,'done')", run, json.dumps([{"deck_id": drawn}]))
+    db.run("DELETE FROM settings")
+    db = DB(tmp_path / "o.db")
+    assert [d["kind"] for d in db.all("SELECT kind FROM decks ORDER BY id")] == ["pool", "edhrec"]

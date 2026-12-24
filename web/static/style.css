@@ -25,11 +25,8 @@ input[type=checkbox]{width:20px;min-height:20px;accent-color:var(--accent)}
 #syncnote{padding:0 20px;font-size:13px;color:var(--side-dim)}
 #syncnote.bad{color:#ffb4ab}
 #filter{margin:12px 16px 8px;width:auto;background:#ffffff14;border-color:transparent;color:inherit}
-#use{display:flex;gap:4px;margin:0 16px 8px}
-#use button{flex:1 1 auto;padding:4px 8px;font-size:14px;white-space:nowrap;background:#ffffff14;color:var(--side-ink)}
-#use button[aria-pressed=true]{background:var(--side-ink);color:#1d1829}
 #decks{flex:1;overflow-y:auto;padding:0 8px 12px}
-#decks h2{font-size:13px;font-weight:600;color:var(--side-dim);padding:14px 12px 4px}
+#decks h2{display:flex;justify-content:space-between;gap:8px;font-size:14px;font-weight:600;color:var(--side-dim);padding:14px 12px 4px;overflow-wrap:anywhere}#decks h2 span{font-weight:400}
 .deck{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:12px;align-items:center;width:100%;padding:8px 12px;border-radius:8px}
 .deck:hover{background:#ffffff12}.deck[aria-current=true]{background:#ffffff26}
 .deck:focus-visible{outline:3px solid var(--mark);outline-offset:-3px}

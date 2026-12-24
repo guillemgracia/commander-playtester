@@ -3,8 +3,6 @@ const $ = s => document.querySelector(s);
 const PIP = {W: '#f7efc4', U: '#4a9ad4', B: '#4a4351', R: '#df5a3c', G: '#3f9a5c'};
 const BRACKET = {1: 'Exhibition', 2: 'Core', 3: 'Upgraded', 4: 'Optimized', 5: 'cEDH'};
 const BASIC = /^(Snow-Covered )?(Plains|Island|Swamp|Mountain|Forest|Wastes)$/;
-const USE = {all: 'All', used: 'Used', theory: 'Theorycrafted'};
-let use = USE[localStorage.use] ? localStorage.use : 'all';
 const PAGES = {};     // pages that aren't a deck, by hash: {draw(force)}. settings.js fills it
 let page = null;
 let decks = [], status = {}, current = null, openRun = null, drawn = '';
@@ -48,24 +46,19 @@ function art(d) {
 function drawSide() {
   const q = $('#filter').value.toLowerCase();
   const hit = d => (d.name + ' ' + d.commanders.join(' ')).toLowerCase().includes(q);
-  const users = (status.users || []).filter(u => u !== status.username);
-  const from = d => d.kind === 'other' && d.source === 'archidekt' && users.find(u => u.toLowerCase() === (d.owner || '').toLowerCase());
-  const group = (title, kind, user) => {
-    const list = decks.filter(d => d.kind === kind && hit(d) && (from(d) || undefined) === user && (kind !== 'mine' || use === 'all' || d.theorycrafted === (use === 'theory')));
-    return list.length ? [title && h('h2', {}, title), ...list.map(d =>
-      h('button', {class: 'deck', 'aria-current': String(d.id === current), onclick: () => { location.hash = '#/deck/' + d.id; }},
-        art(d), h('span', {}, h('strong', {}, d.name), h('small', {}, d.problems.length ? 'Unfinished: ' + d.problems[0].replace('The deck has ', '') : d.commanders.join(' + '))),
-        d.games ? h('b', {title: 'Win rate over ' + many(d.games, 'game')}, pct(d.win_rate)) : ''))] : [];
-  };
-  const mine = decks.filter(d => d.kind === 'mine' && hit(d)), n = {all: mine.length, theory: mine.filter(d => d.theorycrafted).length};
-  n.used = n.all - n.theory;
-  for (const b of document.querySelectorAll('#use button')) {
-    b.setAttribute('aria-pressed', String(b.dataset.use === use));
-    b.textContent = `${USE[b.dataset.use]} ${n[b.dataset.use]}`;
+  // One group per Archidekt user, then the decks that belong to none. Theorycrafted decks stay out.
+  const users = status.users || [], groups = new Map([...users, 'Other decks', 'EDHREC decks'].map(u => [u, []]));
+  const known = name => users.find(u => u.toLowerCase() === (name || '').toLowerCase());
+  for (const d of decks) {
+    if (d.theorycrafted || !hit(d)) continue;
+    groups.get(d.kind === 'edhrec' ? 'EDHREC decks' : known(d.owner) || (d.kind === 'mine' && known(status.username)) || 'Other decks').push(d);
   }
-  const none = n.all && !n[use] ? h('p', {class: 'none'}, use === 'theory' ? 'No theorycrafted decks' : 'No used decks') : '';
+  const deck = d => h('button', {class: 'deck', 'aria-current': String(d.id === current), onclick: () => { location.hash = '#/deck/' + d.id; }},
+    art(d), h('span', {}, h('strong', {}, d.name), h('small', {}, d.problems.length ? 'Unfinished: ' + d.problems[0].replace('The deck has ', '') : d.commanders.join(' + '))),
+    d.games ? h('b', {title: 'Win rate over ' + many(d.games, 'game')}, pct(d.win_rate)) : '');
+  const list = [...groups].filter(([, l]) => l.length).flatMap(([title, l]) => [h('h2', {}, title, h('span', {}, l.length)), ...l.map(deck)]);
   const top = $('#decks').scrollTop;
-  $('#decks').replaceChildren(none, ...group('', 'mine').filter(Boolean), ...users.flatMap(u => group('Decks of ' + u, 'other', u)), ...group('Other decks', 'other'), ...group('EDHREC opponents', 'edhrec'));
+  $('#decks').replaceChildren(...(list.length || !decks.length ? list : [h('p', {class: 'none'}, q ? 'No deck matches' : 'No decks in use')]));
   $('#decks').scrollTop = top;
   const s = status.sync || {};
   $('#sync').disabled = !!s.running || !status.users?.length;
@@ -481,7 +474,6 @@ function route() {
 }
 $('#dialog').addEventListener('close', () => { openRun = null; });
 $('#filter').addEventListener('input', drawSide);
-$('#use').addEventListener('click', e => { const v = e.target.dataset.use; if (v) { use = localStorage.use = v; drawSide(); } });
 $('#sync').addEventListener('click', () => act(() => api('/sync', 'POST')));
 $('#add').addEventListener('click', showAdd);
 $('#dialog').addEventListener('click', e => { if (e.target === e.currentTarget) close(); });
