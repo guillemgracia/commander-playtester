@@ -17,6 +17,7 @@ jobs:
       - run: pip install -r web/requirements.txt pytest
       - run: python -m pytest -q
         working-directory: web
+      - run: python -m pytest -q engine/tests
   publish:
     needs: test
     if: github.ref == 'refs/heads/main'

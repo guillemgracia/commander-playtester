@@ -1,0 +1,100 @@
+import os, sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+import score_player as sp
+
+POINTS, CARDS = sp.read_scores()
+FACTS = {"Island": {"text": "({T}: Add {U}.)", "mana": "U"}, "Arcane Signet": {"text": "{T}: Add one mana.", "mana": "Combo ColorIdentity"},
+         "Counterspell": {"text": "Counter target spell.", "does": ["Counter"]}, "Rat King": {"text": "Create a Rat token.", "does": ["Token"]}}
+
+
+def card(id, name, type, cost="", **more):
+    return {"id": id, "name": name, "type": type, "cost": cost, **more}
+
+
+def question(options, hand=(), mine=(), theirs=(), stack=(), active="Seat1", phase="MAIN1", life=40):
+    def player(name, life, cards):
+        return {"name": name, "life": life, "battlefield": list(cards), "graveyard": [], "command": []}
+    return {"decision": "play", "seat": "Seat1", "cards": FACTS, "stack_items": list(stack),
+            "state": {"active": active, "phase": phase, "stack": [i["name"] for i in stack], "hand": list(hand),
+                      "players": [player("Seat1", 40, mine), player("Seat2", life, theirs)]},
+            "options": [{"id": 0, "text": "Pass"}, *options]}
+
+
+def play(id, name, *effects, target=None, kind="spell", forge=False, card_id=1, **more):
+    o = {"id": id, "card": name, "card_id": card_id, "kind": kind, "effects": list(effects), "forge_would_play": forge, **more}
+    return {**o, "target": target} if target else o
+
+
+def choose(*a, **kw):
+    return sp.decide(question(*a, **kw), POINTS, CARDS)
+
+
+SIGNET, BEAR = card(20, "Arcane Signet", "Artifact", "{2}"), card(21, "Bear", "Creature - Bear", "{1}{G}", power=2, toughness=2)
+DESTROY = {"type": "Destroy"}
+
+
+def on(c, controller="Seat2"):
+    return {"id": f"card:{c['id']}", "name": c["name"], "controller": controller}
+
+
+def test_destroys_the_mana_rock_and_not_the_bear_or_its_own():
+    got = choose([play(1, "Vindicate", DESTROY, target=on(BEAR)), play(2, "Vindicate", DESTROY, target=on(SIGNET)),
+                  play(3, "Vindicate", DESTROY, target=on(card(30, "Arcane Signet", "Artifact"), "Seat1"))],
+                 theirs=[SIGNET, BEAR], mine=[card(30, "Arcane Signet", "Artifact")])
+    assert got["choice"] == 2 and "target makes mana +100" in got["why"]
+
+
+def test_damage_must_kill_unless_it_wins():
+    big = card(22, "Giant", "Creature - Giant", "{4}{R}", power=5, toughness=5)
+    bolt = {"type": "DealDamage", "damage": "3"}
+    options = [play(1, "Bolt", bolt, target=on(big)), play(2, "Bolt", bolt, target={"id": "player:1", "name": "Seat2"})]
+    assert choose(options, theirs=[big])["choice"] == 0
+    assert choose(options, theirs=[big], life=3)["choice"] == 2
+
+
+def counter(controller, targets=(), cost="{1}{B}"):
+    spell = {**card("stack:7", "Murder", "Instant", cost), "controller": controller, "kind": "spell", "effects": [DESTROY], "targets": list(targets)}
+    o = play(1, "Counterspell", {"type": "Counter"}, target={"id": "stack:7", "name": "Murder", "controller": controller})
+    return choose([o], stack=[spell], active="Seat2", mine=[BEAR])["choice"]
+
+
+def test_counters_what_threatens_it_and_never_its_own_spell():
+    assert counter("Seat2", [on(BEAR, "Seat1")]) == 1
+    assert counter("Seat2") == 0          # cheap, and aimed at somebody else
+    assert counter("Seat2", cost="{6}{B}{B}") == 1
+    assert counter("Seat1", [on(BEAR, "Seat1")]) == 0
+
+
+def test_keeps_mana_for_a_counterspell():
+    hand = [card(1, "Bear", "Creature - Bear", "{1}{G}", power=2), card(2, "Counterspell", "Instant", "{U}{U}")]
+    lands = [card(40 + i, "Island", "Basic Land - Island", tapped=False) for i in range(3)]
+    bear = play(1, "Bear", {"type": "PermanentCreature"}, forge=True, source=hand[0])
+    assert "keep mana -30" in choose([bear], hand=hand, mine=lands)["why"]
+    assert "keep mana" not in choose([bear], hand=hand, mine=lands + [card(50, "Island", "Basic Land - Island", tapped=False)])["why"]
+
+
+def test_board_wipe_counts_both_sides():
+    wrath = play(1, "Wrath", {"type": "DestroyAll", "affects": "Creature"})
+    others = [card(60 + i, "Bear", "Creature - Bear") for i in range(4)]
+    assert choose([wrath], theirs=others)["choice"] == 1
+    assert choose([wrath], theirs=others, mine=[BEAR, SIGNET])["choice"] == 0
+
+
+def test_too_early_only_without_something_to_respond_to():
+    o = [play(1, "Disenchant", DESTROY, target=on(SIGNET))]
+    assert choose(o, theirs=[SIGNET], phase="UPKEEP")["choice"] == 0
+    assert choose(o, theirs=[SIGNET])["choice"] == 1
+
+
+def test_leaves_the_rest_to_forge():
+    assert sp.decide({"decision": "attack"}, POINTS, CARDS) == {"forge": True}
+
+
+@pytest.mark.parametrize("change", ["", "land | 5\nland | 6", "lnad | 5", "land | many"])
+def test_mistakes_in_the_file_stop_it(tmp_path, change):
+    (tmp_path / "scores.txt").write_text(change)
+    with pytest.raises(SystemExit):
+        sp.read_scores(tmp_path / "scores.txt")

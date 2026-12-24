@@ -27,9 +27,11 @@ RUN useradd --create-home --home-dir /home/engine --uid 1000 engine && install -
 COPY --from=forge --chown=engine /opt/forge /opt/forge
 COPY --from=runner /build /app/build
 COPY profiles /app/profiles
-COPY ais.json hints.txt /app/
-COPY src/engine.py src/parse_log.py /app/src/
+COPY ais.json hints.txt scores.txt /app/
+COPY src/engine.py src/parse_log.py src/score_player.py /app/src/
 USER engine
+# A typo in scores.txt stops the build too.
+RUN python3 /app/src/score_player.py check
 # A typo in hints.txt stops the build here instead of being ignored later.
 RUN cd /opt/forge && java -Djava.awt.headless=true -cp /app/build:/opt/forge/forge-gui-desktop-${FORGE_VERSION}-jar-with-dependencies.jar PodRunner check-hints /tmp /app/profiles 0
 VOLUME /data

@@ -5,6 +5,7 @@ import forge.LobbyPlayer;
 import forge.ai.*;
 import forge.card.mana.ManaCost;
 import forge.game.*;
+import forge.game.ability.ApiType;
 import forge.game.card.*;
 import forge.game.combat.*;
 import forge.game.player.*;
@@ -61,23 +62,29 @@ final class SeatPlayer extends LobbyPlayerAi {
         return q;
     }
 
-    private void record(Map<String, Object> question, Object chosen) {
+    private void record(Map<String, Object> question, Object chosen) { record(question, chosen, null); }
+
+    /** scores: what an outside player gave each option, if it said so. */
+    private void record(Map<String, Object> question, Object chosen, JsonElement scores) {
         if (records == null) { return; }
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("type", "choice");
         o.put("n", records.size());
         o.putAll(question);
         o.put("chosen", chosen);
+        if (scores != null) { o.put("scores", scores); }
         records.add(GSON.toJson(o));
     }
 
-    /** Sends one question; null means Forge decides. */
-    private JsonObject ask(Map<String, Object> question) {
+    /** Sends one question; null means Forge decides, also when the program leaves this decision to it. */
+    private JsonObject ask(Map<String, Object> question, Player me) {
         if (url == null) { return null; }
         asked++;
         if (failures >= MAX_CONSECUTIVE_FAILURES) { fellBack++; return null; } // it is down: do not wait for it again
         Map<String, Object> q = new LinkedHashMap<>(question);
         q.put("game", gameId);
+        q.put("stack_items", stackItems(me));
+        q.put("cards", cardFacts(me));
         try {
             HttpRequest r = HttpRequest.newBuilder(url).timeout(ANSWER_TIME).header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(q))).build();
@@ -86,7 +93,7 @@ final class SeatPlayer extends LobbyPlayerAi {
             JsonObject o = GSON.fromJson(a.body(), JsonObject.class);
             if (o == null) { throw new IllegalStateException("empty answer"); }
             failures = 0;
-            return o;
+            return o.has("forge") && o.get("forge").getAsBoolean() ? null : o;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
@@ -150,6 +157,7 @@ final class SeatPlayer extends LobbyPlayerAi {
             ManaCost cost = c.getManaCost();
             if (cost != null && !cost.isNoCost()) { o.put("cost", cost.toString()); }
         }
+        if (c.isCommander()) { o.put("commander", true); }
         if (c.isCreature()) { o.put("power", c.getNetPower()); o.put("toughness", c.getNetToughness()); }
         if (c.isInPlay()) { o.put("tapped", c.isTapped()); if (c.isSick()) { o.put("summoning_sick", true); } }
         return o;
@@ -163,6 +171,76 @@ final class SeatPlayer extends LobbyPlayerAi {
         return o;
     }
 
+    /** The stack, top first, with who is behind each spell or ability and what it is aimed at. */
+    private static List<Object> stackItems(Player me) {
+        List<Object> out = new ArrayList<>();
+        for (SpellAbilityStackInstance i : me.getGame().getStack()) {
+            Map<String, Object> o = card(i.getSourceCard(), me);
+            o.put("id", "stack:" + i.getId());
+            o.put("controller", i.getActivatingPlayer().getName());
+            o.put("kind", i.isSpell() ? "spell" : "ability");
+            o.put("effects", effects(i.getSpellAbility()));
+            List<Object> aimed = new ArrayList<>();
+            for (SpellAbilityStackInstance part = i; part != null; part = part.getSubInstance()) {
+                if (part.getTargetChoices() == null) { continue; }
+                for (GameObject t : part.getTargetChoices()) { if (t instanceof GameEntity e) { aimed.add(entity(e)); } }
+            }
+            o.put("targets", aimed);
+            out.add(o);
+        }
+        return out;
+    }
+
+    /** What an ability does, in Forge's terms: one entry per part, with the settings that matter for judging it. */
+    private static List<Object> effects(SpellAbility sa) {
+        List<Object> out = new ArrayList<>();
+        for (SpellAbility part = sa; part != null; part = part.getSubAbility()) {
+            if (part.getApi() == null) { continue; }
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("type", part.getApi().name());
+            for (String[] p : EFFECT_PARAMS) { if (part.hasParam(p[0])) { o.put(p[1], part.getParam(p[0])); } }
+            out.add(o);
+        }
+        return out;
+    }
+
+    private static final String[][] EFFECT_PARAMS = {{"Origin", "from"}, {"Destination", "to"}, {"NumDmg", "damage"}, {"NumCards", "cards"},
+            {"ValidCards", "affects"}, {"ChangeType", "affects"}, {"Defined", "who"}, {"UnlessCost", "unless"}, {"NumAtt", "power"}, {"NumDef", "toughness"}};
+
+    /** Printed facts, by name, about every card this seat can see. */
+    private static Map<String, Object> cardFacts(Player me) {
+        Map<String, Object> out = new TreeMap<>();
+        List<Card> seen = new ArrayList<>();
+        for (Player p : me.getGame().getPlayers()) {
+            for (ZoneType z : List.of(ZoneType.Battlefield, ZoneType.Graveyard, ZoneType.Command)) {
+                for (Card c : p.getCardsIn(z)) { if (z != ZoneType.Command || !c.isImmutable()) { seen.add(c); } }
+            }
+        }
+        for (Card c : ComputerUtilAbility.getAvailableCards(me.getGame(), me)) { seen.add(c); } // the hand, and what it may play from elsewhere
+        for (Card c : me.getCardsIn(ZoneType.Hand)) { seen.add(c); }
+        for (SpellAbilityStackInstance i : me.getGame().getStack()) { seen.add(i.getSourceCard()); }
+        for (Card c : seen) {
+            if (c.isFaceDown() || out.containsKey(c.getName())) { continue; }
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("text", c.getOracleText());
+            StringBuilder mana = new StringBuilder();
+            for (SpellAbility sa : c.getManaAbilities()) {
+                if (sa.getManaPart() != null) { mana.append(mana.length() > 0 ? " " : "").append(sa.getManaPart().getOrigProduced()); }
+            }
+            if (mana.length() > 0) { o.put("mana", mana.toString()); }
+            Set<String> does = new TreeSet<>();
+            for (SpellAbility sa : c.getSpellAbilities()) { addTypes(does, sa); }
+            for (var t : c.getTriggers()) { addTypes(does, t.ensureAbility()); }
+            o.put("does", does);
+            out.put(c.getName(), o);
+        }
+        return out;
+    }
+
+    private static void addTypes(Set<String> to, SpellAbility sa) {
+        for (; sa != null; sa = sa.getSubAbility()) { if (sa.getApi() != null) { to.add(sa.getApi().name()); } }
+    }
+
     /** Players and cards have separate id ranges, so a defender's id says which it is. */
     private static String key(GameEntity e) { return (e instanceof Player ? "player:" : "card:") + e.getId(); }
 
@@ -171,6 +249,7 @@ final class SeatPlayer extends LobbyPlayerAi {
     private static final class Controller extends PlayerControllerAi {
         private final SeatPlayer seat;
         private int turn = -1, plays;
+        private final Map<String, Integer> usedThisTurn = new HashMap<>();
 
         Controller(Game game, Player p, SeatPlayer seat) {
             super(game, p, seat);
@@ -181,7 +260,7 @@ final class SeatPlayer extends LobbyPlayerAi {
         public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
             Map<String, Object> q = question("mulligan", player, Map.of("cards_to_bottom", cardsToReturn, "going_first", firstPlayer == player));
             Boolean keep = null;
-            JsonObject a = seat.ask(q);
+            JsonObject a = seat.ask(q, player);
             if (a != null) {
                 try {
                     keep = a.get("keep").getAsBoolean();
@@ -196,20 +275,23 @@ final class SeatPlayer extends LobbyPlayerAi {
         public List<SpellAbility> chooseSpellAbilityToPlay() {
             Game g = player.getGame();
             int now = g.getPhaseHandler().getTurn();
-            if (now != turn) { turn = now; plays = 0; }
+            if (now != turn) { turn = now; plays = 0; usedThisTurn.clear(); }
             if (plays >= MAX_PLAYS_PER_TURN) { return null; }
             List<Map<String, Object>> options = new ArrayList<>();
-            List<SpellAbility> legal = options(g, options);
+            List<Play> legal = options(g, options);
             if (legal.isEmpty()) { return null; }
             Map<String, Object> q = question("play", player, Map.of("options", options));
-            JsonObject a = seat.ask(q);
+            JsonObject a = seat.ask(q, player);
             if (a != null) {
                 try {
                     int i = a.get("choice").getAsInt();
-                    SpellAbility pick = i == 0 ? null : legal.get(i - 1);
-                    seat.record(q, i);
-                    if (pick == null) { return null; }
+                    Play play = i == 0 ? null : legal.get(i - 1);
+                    seat.record(q, i, a.get("scores"));
+                    if (play == null) { return null; }
                     plays++;
+                    SpellAbility pick = play.sa;
+                    usedThisTurn.merge(useKey(pick), 1, Integer::sum);
+                    if (play.target != null) { pick.resetTargets(); pick.getTargets().add(play.target); }
                     return new ArrayList<>(List.of(pick));
                 } catch (RuntimeException e) { seat.refuse("play: " + e); }
             }
@@ -223,11 +305,16 @@ final class SeatPlayer extends LobbyPlayerAi {
             return forge;
         }
 
+        /** One option. target is set when the outside player chose what to aim at, instead of Forge. */
+        private record Play(SpellAbility sa, GameObject target) { }
+
+        private static String useKey(SpellAbility sa) { return sa.getHostCard().getId() + "|" + describe(sa); }
+
         /** Which option Forge took. A play the list missed is added to it, so the record always holds the choice. */
-        private int idOf(SpellAbility took, List<SpellAbility> legal, List<Map<String, Object>> options) {
+        private int idOf(SpellAbility took, List<Play> legal, List<Map<String, Object>> options) {
             int sameCard = 0;
             for (int i = 0; i < legal.size(); i++) {
-                SpellAbility sa = legal.get(i);
+                SpellAbility sa = legal.get(i).sa;
                 if (sa == took) { return i + 1; }
                 if (sa.getHostCard().getId() == took.getHostCard().getId() && describe(sa).equals(describe(took))) { sameCard = i + 1; }
             }
@@ -257,10 +344,13 @@ final class SeatPlayer extends LobbyPlayerAi {
             return o;
         }
 
-        /** Option 0 is passing. A play that needs targets is offered only when Forge's AI found targets for it. */
-        private List<SpellAbility> options(Game g, List<Map<String, Object>> out) {
+        /**
+         * Option 0 is passing. A play that needs targets is offered only when Forge's AI found targets for it. To an
+         * outside player, a play with exactly one target is offered once for each thing it can be aimed at.
+         */
+        private List<Play> options(Game g, List<Map<String, Object>> out) {
             out.add(Map.of("id", 0, "text", "Pass"));
-            List<SpellAbility> legal = new ArrayList<>();
+            List<Play> legal = new ArrayList<>();
             List<SpellAbility> all = new ArrayList<>();
             CardCollection lands = ComputerUtilAbility.getAvailableLandsToPlay(g, player);
             if (lands != null) {
@@ -274,30 +364,85 @@ final class SeatPlayer extends LobbyPlayerAi {
                 if (!sa.isLandAbility() && !sa.isManaAbility()) { all.add(sa); }
             }
             for (SpellAbility sa : all) {
-                boolean advised;
+                boolean advised, aim = false;
+                List<GameObject> targets = List.of();
                 try {
                     sa.setActivatingPlayer(player);
+                    if (seat.isRemote() && getAi().hasFailedToCast(sa)) { continue; }
                     if (sa.isLandAbility()) {
                         if (!sa.canPlay()) { continue; }
                         advised = true;
                     } else {
-                        Boolean verdict = playable(sa);
+                        aim = seat.isRemote() && hasOneTarget(sa);
+                        Boolean verdict = playable(sa, aim);
                         if (verdict == null) { continue; }
                         advised = verdict;
+                        if (aim) { targets = targets(sa); }
                     }
                 } catch (RuntimeException e) {
                     continue; // Forge cannot judge this one: leave it out
                 }
-                legal.add(sa);
-                Map<String, Object> o = option(legal.size(), sa);
-                o.put("forge_would_play", advised);
-                out.add(o);
+                if (!aim) {
+                    legal.add(new Play(sa, null));
+                    Map<String, Object> o = option(legal.size(), sa);
+                    o.put("forge_would_play", advised);
+                    if (seat.isRemote()) { tellMore(o, sa); }
+                    out.add(o);
+                    continue;
+                }
+                GameObject forges = advised && !sa.getTargets().isEmpty() ? sa.getTargets().get(0) : null;
+                sa.resetTargets();
+                for (GameObject t : targets) {
+                    legal.add(new Play(sa, t));
+                    Map<String, Object> o = option(legal.size(), sa);
+                    o.put("targets", List.of(String.valueOf(t)));
+                    o.put("target", t instanceof SpellAbility s ? stackEntity(g, s) : entity((GameEntity) t));
+                    o.put("forge_would_play", t == forges);
+                    tellMore(o, sa);
+                    out.add(o);
+                }
             }
             return legal;
         }
 
-        /** null: cannot be offered. Otherwise whether Forge's AI would play it; its check also picks the targets. */
-        private Boolean playable(SpellAbility sa) {
+        private void tellMore(Map<String, Object> o, SpellAbility sa) {
+            o.put("source", card(sa.getHostCard(), player));
+            o.put("effects", effects(sa));
+            Integer used = usedThisTurn.get(useKey(sa));
+            if (used != null) { o.put("used_this_turn", used); }
+        }
+
+        /** Whether the play takes exactly one target and nothing else about it depends on Forge's choice of target. */
+        private static boolean hasOneTarget(SpellAbility sa) {
+            if (!sa.usesTargeting() || sa.getApi() == ApiType.Charm || sa.isDividedAsYouChoose() || sa.hasParam("TargetingPlayer")
+                    || sa.getPayCosts() != null && sa.getPayCosts().hasXInAnyCostPart()) { return false; }
+            for (SpellAbility s = sa.getSubAbility(); s != null; s = s.getSubAbility()) { if (s.usesTargeting()) { return false; } }
+            return sa.getMinTargets() == 1 && sa.getMaxTargets() == 1;
+        }
+
+        private static List<GameObject> targets(SpellAbility sa) {
+            List<GameObject> out = new ArrayList<>();
+            if (sa.getTargetRestrictions().getZone().contains(ZoneType.Stack)) {
+                for (SpellAbilityStackInstance i : sa.getActivatingPlayer().getGame().getStack()) {
+                    if (sa.canTargetSpellAbility(i.getSpellAbility())) { out.add(i.getSpellAbility()); }
+                }
+            } else {
+                out.addAll(sa.getTargetRestrictions().getAllCandidates(sa));
+            }
+            return out;
+        }
+
+        private static Map<String, Object> stackEntity(Game g, SpellAbility s) {
+            Map<String, Object> o = new LinkedHashMap<>();
+            for (SpellAbilityStackInstance i : g.getStack()) { if (i.getSpellAbility() == s) { o.put("id", "stack:" + i.getId()); } }
+            o.put("name", s.getHostCard().getName());
+            o.put("controller", s.getActivatingPlayer().getName());
+            return o;
+        }
+
+        /** null: cannot be offered. Otherwise whether Forge's AI would play it; its check also picks the targets.
+         * aim: the outside player picks the target, so a play Forge found none for is offered too. */
+        private Boolean playable(SpellAbility sa, boolean aim) {
             Card host = sa.getHostCard();
             try {
                 if (sa instanceof Spell sp) {
@@ -309,7 +454,7 @@ final class SeatPlayer extends LobbyPlayerAi {
                     return null;
                 }
                 boolean advised = getAi().canPlaySa(sa) == AiPlayDecision.WillPlay;
-                if (!advised) {
+                if (!advised && !aim) {
                     for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
                         if (s.usesTargeting()) { return null; }
                     }
@@ -339,7 +484,7 @@ final class SeatPlayer extends LobbyPlayerAi {
             }
             if (mine.isEmpty()) { return; }
             Map<String, Object> q = question("attack", player, Map.of("attackers", can, "defenders", whom));
-            JsonObject a = seat.ask(q);
+            JsonObject a = seat.ask(q, player);
             if (a != null) {
                 try {
                     for (Map.Entry<String, JsonElement> e : a.getAsJsonObject("attacks").entrySet()) {
@@ -387,7 +532,7 @@ final class SeatPlayer extends LobbyPlayerAi {
             }
             if (mine.isEmpty()) { return; }
             Map<String, Object> q = question("block", player, Map.of("attackers", coming, "blockers", can));
-            JsonObject a = seat.ask(q);
+            JsonObject a = seat.ask(q, player);
             if (a != null) {
                 try {
                     for (Map.Entry<String, JsonElement> e : a.getAsJsonObject("blocks").entrySet()) {

@@ -3,7 +3,7 @@ import collections, gzip, json, os, queue, re, shutil, subprocess, threading, ti
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
-import parse_log
+import parse_log, score_player
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORGE = os.environ.get("FORGE_HOME", "/opt/forge")
@@ -20,7 +20,7 @@ def load_ais():
     """Forge's own AIs from ais.json, narrowed and ordered by AIS, then the outside ones from EXTERNAL_AIS."""
     with open(os.path.join(LAB, "ais.json"), encoding="utf-8") as f:
         built_in = {a["id"]: a for a in json.load(f)}
-    wanted = [x.strip() for x in os.environ.get("AIS", "heuristic,mc").split(",") if x.strip()]
+    wanted = [x.strip() for x in os.environ.get("AIS", "heuristic,mc,score").split(",") if x.strip()]
     if any(x not in built_in for x in wanted):
         raise SystemExit(f"AIS may only name {', '.join(built_in)}")
     ais = {x: built_in[x] for x in wanted}
@@ -328,6 +328,8 @@ def restore():
 if __name__ == "__main__":
     for d in ("games", "logs", "records"):
         os.makedirs(os.path.join(DATA, d), exist_ok=True)
+    if "score" in AIS:
+        score_player.serve()
     restore()
     for w in workers:
         w.start()

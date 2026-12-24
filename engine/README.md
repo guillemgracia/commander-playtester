@@ -14,7 +14,9 @@ Plays 4-player Commander games headless with [Forge](https://github.com/Card-For
 | `src/smoke_test.py` | End-to-end check: `python3 src/smoke_test.py http://host:8081 <folder with .dck files>` |
 | `src/SeatPlayer.java` | Records a seat's choices, and lets a program outside Forge make them |
 | `src/example_player.py` | A small outside player to copy |
-| `ais.json` | Forge's own AIs that the engine can offer, with their labels |
+| `src/score_player.py`, `scores.txt` | The score-based AI and its points, see below |
+| `tests/` | Tests of the score-based AI: `python3 -m pytest engine/tests` |
+| `ais.json` | The AIs that come with the engine, with their labels |
 | `profiles/` | Forge's AI profiles, plus `Heuristic` (Default with the Monte Carlo layer off) |
 
 Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker, default `2500m`), `AIS` (which entries of `ais.json` to offer, the first is the default), `EXTERNAL_AIS` (see below), `DATA_DIR` (`/data`, mount a volume).
@@ -32,6 +34,16 @@ A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` tru
 ## Teaching the AI a card
 
 What a card does comes from Forge's card files, which we leave as they are. When the AI should play it can be adjusted in `hints.txt`, a text file with one hint per line; its first lines explain the settings. A change takes effect with the next image, and a line that can't be applied stops the build.
+
+## The score-based AI
+
+`score` gives every legal play points and takes the highest; passing is 0. It answers every time Forge lets the seat act, so it also scores counterspells and other responses on opponents' turns. The points are in `scores.txt`, one rule per line with its meaning, and a play gets the sum of the rules that apply. A change takes effect with the next image, and a line that can't be read stops the build.
+
+It runs inside the engine, as an outside player on `127.0.0.1:9100`. What it does not do yet:
+
+- Forge decides its mulligans, attacks and blocks, and settles modes, payments, triggers, and targets of plays that take more or fewer than exactly one.
+- It looks at one play at a time, not at combinations or at what opponents may do next.
+- Where no rule fits, it follows Forge's yes or no (`forge_agrees`, `forge_objects`).
 
 ## Recording choices
 
@@ -51,7 +63,11 @@ Any program can play a seat, in any language. Run it where the engine can reach 
 [{"id": "my-ai", "label": "My AI", "description": "What it does.", "url": "http://my-ai:9000/"}]
 ```
 
-The engine POSTs one JSON question per decision and waits up to 60 seconds. Every question has `decision`, `game`, `seat` and `state` (life, hand sizes, battlefields, graveyards, stack, and only this seat's own hand).
+The engine POSTs one JSON question per decision and waits up to 60 seconds. Every question has:
+
+- `decision`, `game`, `seat` and `state` (life, hand sizes, battlefields, graveyards, stack, and only this seat's own hand).
+- `cards`: facts by name about the cards this seat can see: `text`, `mana` (what it makes) and `does` (Forge's names for its effects, such as `Draw`).
+- `stack_items`: the stack, top first, with `id`, `controller`, `kind`, `effects` and `targets`.
 
 | `decision` | Also sent | Answer |
 |---|---|---|
@@ -60,7 +76,9 @@ The engine POSTs one JSON question per decision and waits up to 60 seconds. Ever
 | `attack` | `attackers` with their `can_attack`, `defenders` | `{"attacks": {"<attacker id>": "<defender id>"}}` |
 | `block` | `attackers`, `blockers` with their `can_block` | `{"blocks": {"<blocker id>": "<attacker id>"}}` |
 
-Forge settles targets, modes, payments and triggers, and offers a play that needs targets only when it found some. If an answer is late, broken or illegal, Forge makes that decision. Each result reports `ai_decisions`, `ai_fallbacks` and `ai_problem` for the seat: with many fallbacks you are measuring Forge, not your AI.
+Each `play` option adds `source` (the card), `effects`, `used_this_turn` and `forge_would_play`. A play with exactly one target is offered once per legal `target`, so your AI picks it; `forge_would_play` marks the one Forge would aim at. Its answer may add `scores` (any JSON), which is kept in the record.
+
+Answer `{"forge": true}` to leave a decision to Forge on purpose; it does not count as a fallback. Forge settles modes, payments, triggers and other targets, and offers plays with several targets only when it found some. If an answer is late, broken or illegal, Forge makes that decision. Each result reports `ai_decisions`, `ai_fallbacks` and `ai_problem` for the seat: with many fallbacks you are measuring Forge, not your AI.
 
 ## Replays and licence
 

@@ -4,5 +4,7 @@
   {"id": "mc", "brain": "mc", "label": "Forge look-ahead",
    "description": "Forge's AI trying out its likely plays before choosing. The Forge desktop game uses it by default."},
   {"id": "mc-hard", "brain": "mc:Hard", "label": "Forge look-ahead, hard",
-   "description": "Look-ahead that tries more plays and thinks longer per decision."}
+   "description": "Look-ahead that tries more plays and thinks longer per decision."},
+  {"id": "score", "brain": "remote:http://127.0.0.1:9100/", "label": "Score-based (first version)",
+   "description": "Gives every legal play and response points by the rules in engine/scores.txt and takes the highest. Forge still decides attacks and blocks."}
 ]

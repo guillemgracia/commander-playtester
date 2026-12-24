@@ -21,7 +21,7 @@ services:
     restart: unless-stopped
     environment:
       WORKERS: ${WORKERS:-2}                 # games at the same time, about 3 GB of RAM each
-      AIS: ${AIS:-heuristic,mc}              # Forge AIs to offer, the first is the default
+      AIS: ${AIS:-heuristic,mc,score}        # AIs to offer, the first is the default
       EXTERNAL_AIS: ${EXTERNAL_AIS:-}        # your own AIs, see engine/README.md
     volumes:
       - engine-data:/data
