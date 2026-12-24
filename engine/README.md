@@ -44,7 +44,8 @@ What a card does comes from Forge's card files, which we leave as they are. When
 It runs inside the engine, as an outside player on `127.0.0.1:9100`. What it does not do yet:
 
 - Forge decides its mulligans, attacks and blocks, and settles modes, payments, triggers, and targets of plays that take more or fewer than exactly one.
-- It looks at one play at a time, not at combinations or at what opponents may do next.
+- It looks at one play at a time, not at what opponents may do next.
+- Combos: it knows the lists that come with Forge (`res/lists/*combos.txt`). It gives points for putting the pieces of its own deck's combos together, for breaking up a rival's, and for going round a complete one. It can't pick the targets of triggers, so a combo that depends on one, such as Kiki-Jiki with Zealous Conscripts, gets assembled but does not loop.
 - Where no rule fits, it follows Forge's yes or no (`forge_agrees`, `forge_objects`).
 
 ## Patches to Forge
@@ -82,6 +83,7 @@ The engine POSTs one JSON question per decision and waits up to 60 seconds. Ever
 
 - `decision`, `game`, `seat` and `state` (life, hand sizes, battlefields, graveyards, stack, and only this seat's own hand).
 - `cards`: facts by name about the cards this seat can see: `text`, `mana` (what it makes) and `does` (Forge's names for its effects, such as `Draw`).
+- `deck`: the names in this seat's own deck.
 - `stack_items`: the stack, top first, with `id`, `controller`, `kind`, `effects` and `targets`.
 
 | `decision` | Also sent | Answer |
@@ -91,7 +93,7 @@ The engine POSTs one JSON question per decision and waits up to 60 seconds. Ever
 | `attack` | `attackers` with their `can_attack`, `defenders` | `{"attacks": {"<attacker id>": "<defender id>"}}` |
 | `block` | `attackers`, `blockers` with their `can_block` | `{"blocks": {"<blocker id>": "<attacker id>"}}` |
 
-Each `play` option adds `source` (the card), `effects`, `used_this_turn` and `forge_would_play`. A play with exactly one target is offered once per legal `target`, so your AI picks it; `forge_would_play` marks the one Forge would aim at. An answer to `play` may add `"why": "<your reason>"`, which the replay shows, and `scores` (any JSON), which is kept in the record.
+Each `play` option adds `source` (the card), `effects`, `used_this_turn` and `forge_would_play`. A play with exactly one target is offered once per legal `target`, so your AI picks it; `forge_would_play` marks the one Forge would aim at. `combo_step` marks the next step of a combo that Forge can repeat until it wins, with its targets already set. An answer to `play` may add `"why": "<your reason>"`, which the replay shows, and `scores` (any JSON), which is kept in the record.
 
 Answer `{"forge": true}` to leave a decision to Forge on purpose; it does not count as a fallback. Forge settles modes, payments, triggers and other targets, and offers plays with several targets only when it found some. If an answer is late, broken or illegal, Forge makes that decision. Each result reports `ai_decisions`, `ai_fallbacks` and `ai_problem` for the seat: with many fallbacks you are measuring Forge, not your AI.
 

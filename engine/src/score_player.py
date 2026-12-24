@@ -3,16 +3,18 @@
 An outside player as the README describes, that the engine runs itself. It scores plays and responses, and leaves
 mulligans, attacks and blocks to Forge. python3 score_player.py check  reads scores.txt and stops on a mistake.
 """
-import json, os, re, sys, threading
+import functools, json, os, re, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 9100   # as in ais.json; only reachable inside the container
 FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scores.txt")
+LISTS = os.path.join(os.environ.get("FORGE_HOME", "/opt/forge"), "res", "lists")   # Forge's own combo lists
 RULES = """land land_new_color land_tapped land_bounces_itself ramp ramp_late draw draw_empty_hand creature creature_power other_permanent
 commander fits_plan mana_spent target_makes_mana target_land target_commander target_draws target_mana_value target_power
-target_leader only_bounced wipe_theirs wipe_mine counter_mana_value counter_aimed_at_me counter_board_wipe
-counter_commander counter_makes_mana counter_draws counter_can_pay damage_player damage_wins keep_answer keep_mana
-too_early used_again hits_me does_nothing forge_agrees forge_objects forge_other_target""".split()
+target_leader target_in_combo only_bounced wipe_theirs wipe_mine counter_mana_value counter_aimed_at_me counter_board_wipe
+counter_commander counter_makes_mana counter_draws counter_combo counter_can_pay damage_player damage_wins keep_answer keep_mana
+too_early used_again hits_me does_nothing combo_finishes combo_in_hand combo_one_away
+combo_hold combo_go combo_step forge_agrees forge_objects forge_other_target""".split()
 WIPES = ("DestroyAll", "DamageAll", "ChangeZoneAll", "SacrificeAll")
 FETCHES_LAND = re.compile(r"search your library for [^.]*\b(land|plains|island|swamp|mountain|forest)\b", re.I)
 # What a commander's text asks for, and how to recognise a card that delivers it.
@@ -51,6 +53,33 @@ def read_scores(path=FILE):
     return points, cards
 
 
+@functools.cache
+def combos():
+    """Every known combo by card name. A combo is a tuple of slots, and a slot the names of which any one will do."""
+    found = set()
+    for name, first in (("commander-bracket-combos.txt", 1), ("ai-commander-combos.txt", 1), ("ai-combos.txt", 2)):
+        try:
+            with open(os.path.join(LISTS, name), encoding="utf-8") as f:
+                for line in f:
+                    parts = [x.strip() for x in line.split("#")[0].split("|")]
+                    slots = [frozenset(n.strip() for n in x.split(" / ")) for x in parts[first:] if x]
+                    if len(slots) > 1:
+                        found.add(tuple(slots))
+        except FileNotFoundError:
+            print(f"combos: no {name} in {LISTS}", file=sys.stderr, flush=True)
+    index = {}
+    for combo in found:
+        for name in frozenset().union(*combo):
+            index.setdefault(name, []).append(combo)
+    return index
+
+
+def missing(name, have):
+    """For each known combo with this card: the other slots that these cards don't fill."""
+    for combo in combos().get(name, ()):
+        yield combo, [s for s in combo if name not in s and not s & have]
+
+
 def mana_value(cost):
     return sum(int(s) if s.isdigit() else s != "X" for s in re.findall(r"{([^}]+)}", cost or ""))
 
@@ -76,6 +105,9 @@ class Table:
                 self.commanders = [c for zone in ("command", "battlefield", "graveyard") for c in p[zone] if c.get("commander")]
         for c in s["hand"]:
             self.cards[c["id"]] = {**c, "controller": self.me}
+        self.names = {n: {c["name"] for c in b} for n, b in self.board.items()}
+        self.held = {c["name"] for c in s["hand"]} | {c["name"] for c in self.commanders}
+        self.deck = set(q.get("deck", ())) | self.held | self.names[self.me]
         self.life = {p["name"]: p["life"] for p in s["players"]}
         rivals = {n: sum(mana_value(c.get("cost")) + c.get("power", 0) for c in b) for n, b in self.board.items() if n != self.me}
         self.leader = max(rivals, key=rivals.get) if any(rivals.values()) else None
@@ -94,6 +126,23 @@ class Table:
         made = self.mana(card)
         named = set(re.findall(r"\b[WUBRG]\b", made))
         return self.identity & (named or (set("WUBRG") if "Any" in made or "Combo" in made else set()))
+
+    def completes_combo(self, card, owner):
+        return any(not lacks for _, lacks in missing(card["name"], self.names[owner] - {card["name"]}))
+
+    def combo_rule(self, name, permanent):
+        """How far playing this card brings a combo of my own deck."""
+        table, best = self.names[self.me], None
+        if name in table:
+            return None
+        for _, lacks in missing(name, table):
+            if all(s & self.deck for s in lacks):
+                short = sum(not s & self.held for s in lacks)
+                rank = 0 if not lacks else 1 if not short else 2 if short == 1 else 3
+                best = rank if best is None else min(best, rank)
+        if best is None or best == 0 and not permanent:
+            return None   # an instant that finishes a combo has its own right moment: Forge's opinion decides
+        return ("combo_finishes", "combo_in_hand", "combo_one_away", None)[best] if permanent else "combo_hold"
 
     def fits_plan(self, card):
         kind, text = card.get("type", ""), self.fact(card).get("text", "")
@@ -151,6 +200,7 @@ def target_rules(t, o, add):
     add("target_mana_value", mana_value(c.get("cost")))
     add("target_power", max(0, c.get("power", 0)))
     add("target_leader", c["controller"] == t.leader)
+    add("target_in_combo", t.completes_combo(c, c["controller"]))
     add("only_bounced", e.get("to") == "Hand")
     return True
 
@@ -167,6 +217,7 @@ def counter_rules(t, o, add):
         add("counter_mana_value", mana_value(spell.get("cost")))
         add("counter_commander", spell.get("commander", False))
         add("counter_makes_mana", bool(t.fact(spell).get("mana")))
+        add("counter_combo", not re.search(r"Instant|Sorcery", spell.get("type", "")) and t.completes_combo(spell, spell["controller"]))
     add("counter_aimed_at_me", any(x["name"] == t.me if x["id"].startswith("player:") else x.get("controller") == t.me for x in spell["targets"]))
     add("counter_board_wipe", bool(does & set(WIPES)))
     add("counter_draws", "Draw" in does)
@@ -208,6 +259,9 @@ def score(t, o, points, cards):
     fact, kind = t.fact(card), card.get("type", "")
     if o["card"] in cards:
         got["card"] = cards[o["card"]]
+    if o.get("combo_step"):
+        add("combo_step")
+        return got
     if o["kind"] == "land":
         add("land")
         have = set().union(*map(t.colors, t.sources))
@@ -215,6 +269,8 @@ def score(t, o, points, cards):
         add("land_tapped", bool(re.search(r"enters( the battlefield)? tapped\.", fact.get("text", ""))))
         add("land_bounces_itself", "return a land you control" in fact.get("text", "")
             and not any("Land" in c.get("type", "") for c in t.board[t.me]))
+        combo = t.combo_rule(o["card"], True)
+        add(combo or "combo_finishes", bool(combo))
         return got
 
     spell, cost = o["kind"] == "spell", mana_value(card.get("cost"))
@@ -241,13 +297,18 @@ def score(t, o, points, cards):
         if spell:
             add("fits_plan", t.fits_plan(card))
             add("mana_spent", cost)
+            combo = t.combo_rule(o["card"], permanent)
+            add(combo or "combo_hold", bool(combo))
     mine, quiet = t.state["active"] == t.me, all(i["controller"] == t.me for i in t.stack.values())
     add("too_early", mine and quiet and t.state["phase"] in ("UPKEEP", "DRAW"))
     if spell and mine and quiet:
         free = sum(not c.get("tapped") for c in t.sources)
         held = [mana_value(c.get("cost")) for c in t.state["hand"] if c["id"] != o["card_id"] and "Counter" in t.fact(c).get("does", ())]
         add("keep_mana", any(free - cost < h <= free for h in held))
-    add("used_again", o.get("used_this_turn", 0))
+    running = not spell and not answer and mine and quiet and t.state["phase"] in ("MAIN1", "MAIN2") \
+        and o["card"] in t.names[t.me] and t.completes_combo(card, t.me) \
+        and (o.get("target") or {}).get("name") != t.me
+    add("combo_go" if running else "used_again", 1 if running else o.get("used_this_turn", 0))
     return got
 
 

@@ -105,3 +105,31 @@ def test_mistakes_in_the_file_stop_it(tmp_path, change):
     (tmp_path / "scores.txt").write_text(change)
     with pytest.raises(SystemExit):
         sp.read_scores(tmp_path / "scores.txt")
+
+
+@pytest.fixture
+def known(monkeypatch):
+    pair = (frozenset(["Bond"]), frozenset(["Blood"]))
+    monkeypatch.setattr(sp, "combos", lambda: {"Bond": [pair], "Blood": [pair]})
+
+
+BOND, BLOOD = card(70, "Bond", "Enchantment", "{3}{B}"), card(71, "Blood", "Enchantment", "{4}{B}")
+
+
+def test_finishes_its_own_combo_even_when_forge_objects(known):
+    bond = play(1, "Bond", {"type": "PermanentNoncreature"}, source=BOND, card_id=70)
+    assert "combo finishes +300" in choose([bond], hand=[BOND], mine=[BLOOD])["why"]
+    assert choose([bond], hand=[BOND])["choice"] == 0
+
+
+def test_breaks_up_a_rivals_combo_first(known):
+    dragon = card(72, "Dragon", "Creature - Dragon", "{4}{R}{R}", power=6, toughness=6)
+    options = [play(1, "Vindicate", DESTROY, target=on(dragon)), play(2, "Vindicate", DESTROY, target=on(BOND))]
+    assert choose(options, theirs=[dragon, BOND, BLOOD])["choice"] == 2
+    assert choose(options, theirs=[dragon, BOND])["choice"] == 1
+
+
+def test_holds_the_instant_of_a_combo_until_the_rest_is_there(known):
+    bond = play(1, "Bond", {"type": "GainLife"}, forge=True, source={**BOND, "type": "Instant"}, card_id=70)
+    assert choose([bond], hand=[BOND, BLOOD])["choice"] == 0
+    assert "combo" not in choose([bond], hand=[BOND], mine=[BLOOD])["why"]

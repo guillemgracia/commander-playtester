@@ -21,6 +21,14 @@ commander            |   70 | It is my commander
 fits_plan            |   40 | It does what my commander's text asks for (its creature type, tokens, counters, graveyard...)
 mana_spent           |    5 | For each mana it costs, so mana doesn't go to waste
 
+# ---- Combos: known sets of cards that win or lock the game together. Only counts what the AI may see
+combo_finishes       |  300 | It puts the last missing card of a combo on the table
+combo_in_hand        |   60 | A card of a combo whose other cards I already have, in hand or on the table
+combo_one_away       |   15 | A card of a combo that lacks only one other card
+combo_hold           |  -80 | An instant or sorcery that a combo in my deck needs, while its other cards aren't on the table
+combo_go             |  200 | Use an ability of a combo that is complete on the table, without the points lost for using it again
+combo_step           | 1000 | The next step of a combo that Forge knows how to repeat until it wins
+
 # ---- Removing something: destroy, exile, bounce, steal or enough damage
 target_makes_mana    |  100 | It makes mana (not a land)
 target_land          |   20 | It is a land
@@ -29,6 +37,7 @@ target_draws         |   40 | It draws cards
 target_mana_value    |   10 | For each mana it cost
 target_power         |    8 | For each point of power
 target_leader        |   20 | Its owner has the strongest table
+target_in_combo      |  150 | With what its owner has on the table, it completes a combo
 only_bounced         |  -40 | It only goes back to a hand
 wipe_theirs          |   25 | A board wipe: for each opposing card it hits
 wipe_mine            |  -60 | A board wipe: for each of my cards it hits
@@ -40,6 +49,7 @@ counter_board_wipe   |   60 | It is a board wipe
 counter_commander    |   40 | It is a commander
 counter_makes_mana   |   20 | It makes mana
 counter_draws        |   30 | It draws cards
+counter_combo        |  150 | It completes a combo with what its owner has on the table
 counter_can_pay      |  -20 | They can pay to save it
 
 # ---- Damage to a player

@@ -3,6 +3,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import forge.LobbyPlayer;
 import forge.ai.*;
+import forge.ai.simulation.ComboAssembly;
+import forge.ai.simulation.LoopRunner;
 import forge.card.mana.ManaCost;
 import forge.game.*;
 import forge.game.ability.ApiType;
@@ -28,6 +30,8 @@ final class SeatPlayer extends LobbyPlayerAi {
     private static final Duration ANSWER_TIME = Duration.ofSeconds(Integer.getInteger("remote.timeout", 60));
     /** Stops an endless loop of free activations: after this many plays in one turn the seat passes. */
     private static final int MAX_PLAYS_PER_TURN = 40;
+    /** A combo that Forge knows how to repeat may need more: it stops by itself when the opponents are dead. */
+    private static final int MAX_COMBO_PLAYS_PER_TURN = 400;
     private static final int MAX_CONSECUTIVE_FAILURES = 5;
 
     private final URI url; // null: Forge decides
@@ -85,6 +89,7 @@ final class SeatPlayer extends LobbyPlayerAi {
         q.put("game", gameId);
         q.put("stack_items", stackItems(me));
         q.put("cards", cardFacts(me));
+        q.put("deck", deck(me));
         try {
             HttpRequest r = HttpRequest.newBuilder(url).timeout(ANSWER_TIME).header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(q))).build();
@@ -169,6 +174,13 @@ final class SeatPlayer extends LobbyPlayerAi {
         o.put("name", e.getName());
         if (e instanceof Card c) { o.put("controller", c.getController().getName()); }
         return o;
+    }
+
+    /** The names in the seat's own deck, which it may know; not their order. */
+    private static Set<String> deck(Player me) {
+        Set<String> names = new TreeSet<>();
+        for (var section : me.getRegisteredPlayer().getDeck()) { section.getValue().forEach(e -> names.add(e.getKey().getName())); }
+        return names;
     }
 
     /** The stack, top first, with who is behind each spell or ability and what it is aimed at. */
@@ -276,7 +288,7 @@ final class SeatPlayer extends LobbyPlayerAi {
             Game g = player.getGame();
             int now = g.getPhaseHandler().getTurn();
             if (now != turn) { turn = now; plays = 0; usedThisTurn.clear(); }
-            if (plays >= MAX_PLAYS_PER_TURN) { return null; }
+            if (plays >= (seat.isRemote() ? MAX_COMBO_PLAYS_PER_TURN : MAX_PLAYS_PER_TURN)) { return null; }
             List<Map<String, Object>> options = new ArrayList<>();
             List<Play> legal = options(g, options);
             if (legal.isEmpty()) { return null; }
@@ -292,6 +304,7 @@ final class SeatPlayer extends LobbyPlayerAi {
                     SpellAbility pick = play.sa;
                     usedThisTurn.merge(useKey(pick), 1, Integer::sum);
                     if (play.target != null) { pick.resetTargets(); pick.getTargets().add(play.target); }
+                    if (play.combo != null) { pick.setTargets(play.combo); }
                     Reasons told = Reasons.of(g);
                     if (told != null && a.has("why")) { told.told(player, pick, a.get("why").getAsString()); }
                     return new ArrayList<>(List.of(pick));
@@ -310,8 +323,19 @@ final class SeatPlayer extends LobbyPlayerAi {
             return forge;
         }
 
-        /** One option. target is set when the outside player chose what to aim at, instead of Forge. */
-        private record Play(SpellAbility sa, GameObject target) { }
+        /** One option. target: what the outside player aims at, instead of Forge. combo: the targets of a combo step. */
+        private record Play(SpellAbility sa, GameObject target, TargetChoices combo) { }
+
+        /** The next step of a combo that Forge can repeat until it wins, or a spell that makes a rival draw their whole library. */
+        private SpellAbility comboStep(List<SpellAbility> all) {
+            java.util.function.Predicate<SpellAbility> possible = sa -> {
+                sa.setActivatingPlayer(player);
+                return !getAi().hasFailedToCast(sa) && sa.canPlay() && ComputerUtilCost.canPayCost(sa, player, false)
+                        && player.getGame().getStack().hasLegalTargeting(sa);
+            };
+            SpellAbility step = LoopRunner.next(player, all, possible);
+            return step != null ? step : ComboAssembly.finish(player, all, sa -> getAi().canPlaySa(sa) == AiPlayDecision.WillPlay && possible.test(sa));
+        }
 
         private static String useKey(SpellAbility sa) { return sa.getHostCard().getId() + "|" + describe(sa); }
 
@@ -365,9 +389,11 @@ final class SeatPlayer extends LobbyPlayerAi {
                     }
                 }
             }
-            for (SpellAbility sa : ComputerUtilAbility.getSpellAbilities(ComputerUtilAbility.getAvailableCards(g, player), player)) {
+            List<SpellAbility> abilities = ComputerUtilAbility.getSpellAbilities(ComputerUtilAbility.getAvailableCards(g, player), player);
+            for (SpellAbility sa : abilities) {
                 if (!sa.isLandAbility() && !sa.isManaAbility()) { all.add(sa); }
             }
+            if (plays >= MAX_PLAYS_PER_TURN) { all.clear(); } // only a combo may go on
             for (SpellAbility sa : all) {
                 boolean advised, aim = false;
                 List<GameObject> targets = List.of();
@@ -388,7 +414,7 @@ final class SeatPlayer extends LobbyPlayerAi {
                     continue; // Forge cannot judge this one: leave it out
                 }
                 if (!aim) {
-                    legal.add(new Play(sa, null));
+                    legal.add(new Play(sa, null, null));
                     Map<String, Object> o = option(legal.size(), sa);
                     o.put("forge_would_play", advised);
                     if (seat.isRemote()) { tellMore(o, sa); }
@@ -398,12 +424,26 @@ final class SeatPlayer extends LobbyPlayerAi {
                 GameObject forges = advised && !sa.getTargets().isEmpty() ? sa.getTargets().get(0) : null;
                 sa.resetTargets();
                 for (GameObject t : targets) {
-                    legal.add(new Play(sa, t));
+                    legal.add(new Play(sa, t, null));
                     Map<String, Object> o = option(legal.size(), sa);
                     o.put("targets", List.of(String.valueOf(t)));
                     o.put("target", t instanceof SpellAbility s ? stackEntity(g, s) : entity((GameEntity) t));
                     o.put("forge_would_play", t == forges);
                     tellMore(o, sa);
+                    out.add(o);
+                }
+            }
+            if (seat.isRemote()) {
+                SpellAbility step = null;
+                try {
+                    step = comboStep(abilities);
+                } catch (RuntimeException e) { /* Forge cannot judge it: no combo step on offer */ }
+                if (step != null) {
+                    legal.add(new Play(step, null, step.getTargets()));
+                    Map<String, Object> o = option(legal.size(), step);
+                    o.put("combo_step", true);
+                    o.put("forge_would_play", true);
+                    tellMore(o, step);
                     out.add(o);
                 }
             }
