@@ -1,3 +1,4 @@
+import time
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -139,3 +140,12 @@ def test_the_stack_chooses_the_model(web, vendor, monkeypatch):
         r = given(**bad)
         assert len(r["problems"]) == 1 and r["tasks"][0]["model"] == "big-1" and not r["custom_url_stack"]
     assert given(vendor="claude")["tasks"][0]["model"] == main.agent.model
+
+
+def test_a_used_up_day_says_when_it_ends():
+    text = json.dumps([{"error": {"code": 429, "message": "You exceeded your current quota\n* Quota exceeded for metric: x_free_tier_requests, limit: 20, model: gemini-4-helium\nPlease retry in 34.5s.",
+                                  "details": [{"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}, {"retryDelay": "34s"}]}}])
+    e = llm._failure("gemini", 429, text)
+    assert str(e) == "Google Gemini's free limit of 20 requests a day is used up for gemini-4-helium" and 0 < e.until - time.time() <= 86400 and e.until % 86400 == 8 * 3600 + 300
+    minute = llm._failure("gemini", 429, text.replace("PerDay", "PerMinute"))
+    assert "a minute" in str(minute) and minute.until - time.time() < 61

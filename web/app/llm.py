@@ -269,9 +269,9 @@ class LLM:
                                   timeout=httpx.Timeout(30, read=900)) as r:
                     if r.status_code != 200:
                         r.read()
-                        if r.status_code in (429, 500, 502, 503, 504, 529) and attempt < 3:
-                            wait = r.headers.get("Retry-After", "")
-                            time.sleep(min(int(wait), 60) if wait.isdigit() else 5 * 2 ** attempt)
+                        wait, daily = _wait(r)
+                        if r.status_code in (429, 500, 502, 503, 504, 529) and attempt < 3 and not daily:
+                            time.sleep(min(wait + 1, 90) if wait is not None else 5 * 2 ** attempt)
                             continue
                         raise _failure(who, r.status_code, r.text)
                     for line in r.iter_lines():
@@ -296,6 +296,27 @@ class LLM:
             return "".join(parts), usage
 
 
+def _wait(r):
+    """(seconds the vendor asks to wait or None, whether a limit of the day is used up)"""
+    text, after = r.text, r.headers.get("Retry-After", "")
+    told = re.search(r'"retryDelay":\s*"([\d.]+)s"|retry in ([\d.]+)s\b', text)
+    return int(after) if after.isdigit() else float(told[1] or told[2]) if told else None, r.status_code == 429 and bool(re.search("PerDay|per day", text))
+
+
+def _limit(who, text, said):
+    """Blocked, with which limit it was and when it ends, as Google tells it."""
+    ids, most, model = re.findall(r'"quotaId":\s*"([^"]+)"', text), re.search(r"limit: (\d+)", text), re.search(r"model: ([\w.-]+)", text)
+    if not ids: return Blocked(f"{who}'s limit was reached: {said}")
+    log.warning("%s limit: %s", who, text[:3000])
+    daily = any("PerDay" in i for i in ids)
+    kind = ("requests" if any("Request" in i for i in ids) else "tokens") + (" a day" if daily else " a minute")
+    until = time.time() + 60
+    if daily:      # they renew at midnight in California: 8:00 UTC, or 7:00 in summer
+        until = time.time() // 86400 * 86400 + 8 * 3600 + 300
+        if until < time.time(): until += 86400
+    return Blocked(f"{who}'s {'free ' if any('FreeTier' in i for i in ids) else ''}limit{f' of {most[1]}' if most else ''} {kind} is used up{f' for {model[1]}' if model else ''}", until)
+
+
 class Unsupported(Exception):
     """The vendor didn't take the request as it was written."""
 
@@ -316,7 +337,7 @@ def _failure(who, code, text):
     if code == 400 and re.search(r"api.?key", said, re.I) or code in (401, 403): return Blocked(f"{who} does not accept the key: {said}")
     if code == 402: return Blocked(f"{who} has no credit left: {said}")
     if code == 404: return Blocked(f"{who} does not have the model that is chosen in the settings: {said}")
-    if code == 429: return Blocked(f"{who}'s limit was reached: {said}")
+    if code == 429: return _limit(who, text, said)
     if code == 413 or re.search(r"context.{0,20}(length|window)|too (long|many tokens)|maximum.{0,30}tokens", said, re.I): return Problem(f"This is too long for the model: {said}")
     if code in (400, 422): return Unsupported(said)
     return Problem(f"{who} answered with error {code}: {said}")

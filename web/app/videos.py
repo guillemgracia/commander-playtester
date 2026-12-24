@@ -33,7 +33,9 @@ SHORTEST = 20 * 60      # seconds. No game of four players is shorter
 GITHUB = "https://api.github.com"
 FOLDER = "dataset/games/youtube"
 VIDEO = re.compile(r"(?:v=|youtu\.be/|/live/|/shorts/|/embed/|^)([\w-]{11})(?:[?&#/]|$)")
-TERMS = r"\b(commander|mulligan|my turn|your turn|untap|battlefield|graveyard|combat|landfall|mana|creatures?|library)\b"
+TERMS = (r"\b(commander|mulligan|my turn|your turn|untap|battlefield|graveyard|combat|landfall|mana|creatures?|library"
+         r"|comandantes?|mi turno|tu turno|enderezo|giro|girad[ao]s?|criaturas?|cementerio|campo de batalla|biblioteca|combate|maná|tierras?|hechizos?|contadores|ataco|bloqueo|robo)\b")
+SERIES = ["shuffle up", "game knights", "extra turns", "commander at home", "commander clash", "commander ep"]      # surely games, when no word speaks against it: they go first
 ZONES = ["library", "hand", "stack", "battlefield", "graveyard", "exile", "command", "none"]
 ACTIONS = ["land", "cast", "ability", "attack", "block", "other"]
 
@@ -60,7 +62,11 @@ what the play causes: creatures that die, cards that are discarded, exiled, mill
 (from none, token true, named like "Goblin Token", count for how many) and tokens that are gone (to none). Use card "" with \
 a count for cards nobody names, such as a draw from library to hand. Leave out the normal draw of each turn.
 - life holds a player's new life total, only when the video says it.
-- winner is a player's name, or "" when the video doesn't make it clear."""
+- winner is a player's name, or "" when the video doesn't make it clear.
+
+Before you answer, go through your list once and look again in the transcript where something doesn't fit: a player's turn \
+missing from the order, a card that attacks, is used or is removed but never came into play, a life total without a cause. \
+Add or correct only what the transcript supports."""
 
 
 def obj(**props):
@@ -86,7 +92,13 @@ SCHEMA = obj(
 # A method answers None when the video or channel has nothing to give, and raises Spent when the service can't be used now.
 
 class Spent(Exception):
-    """This service cannot be used for a while."""
+    """This service cannot be used for a while: `wait` seconds, and longer each time it happens again."""
+    def __init__(self, text, wait=6 * 3600):
+        super().__init__(text)
+        self.wait = wait
+
+
+SHORT = 600      # seconds until a service that was slow or out of order is asked again
 
 
 class TranscriptAPI:
@@ -199,15 +211,27 @@ class Apify:
         most = data["limits"]["maxMonthlyUsageUsd"]
         return {"left": round(max(0, most - data["current"]["monthlyUsageUsd"]), 2), "of": most, "dollars": True, "renews": data["monthlyUsageCycle"]["endAt"][:10]}
 
-    def run(self, source, count):
-        rows = fetch("https://api.apify.com/v2/actors/om_kh~youtube-channel-transcripts/run-sync-get-dataset-items", {"maxTotalChargeUsd": 0.1},
-                     {"Authorization": f"Bearer {self.key}"}, {"sources": [source], "maxVideos": count, "includeSegments": False})
-        return [{"id": r["video_id"], "title": r.get("title"), "channel": r.get("channel"), "published": r.get("published_at"), "text": r.get("text"),
-                 "description": r.get("description")}
-                for r in rows or [] if r.get("video_id")]
+    def get(self, path, body=None, **params):
+        return fetch(f"https://api.apify.com/v2/{path}", params, {"Authorization": f"Bearer {self.key}"}, body, tries=1 if body else 3)
 
     def transcript(self, vid):
-        return next(iter(self.run(watch(vid), 1)), None)
+        """Starts a run and asks how it is until it is done. One long request could hang, and asking it again would start and pay another run."""
+        run = self.get("actors/om_kh~youtube-channel-transcripts/runs", {"sources": [watch(vid)], "maxVideos": 1, "includeSegments": False},
+                       maxTotalChargeUsd=0.1, timeout=240, waitForFinish=30)
+        until = time.time() + 300
+        while run and run["data"]["status"] in ("READY", "RUNNING") and time.time() < until:
+            time.sleep(1)
+            run = self.get(f"actor-runs/{run['data']['id']}", waitForFinish=30)
+        if not run: raise Spent("did not start", SHORT)
+        run = run["data"]
+        for r in self.get(f"datasets/{run['defaultDatasetId']}/items") or []:
+            if r.get("text"):
+                return {"title": r.get("title"), "channel": r.get("channel"), "published": r.get("published_at"), "text": r["text"], "description": r.get("description")}
+        if run["status"] != "SUCCEEDED": raise Spent(f"did not finish ({run['status'].lower()}{': ' + run['statusMessage'] if run.get('statusMessage') else ''})", SHORT)
+        why = json.dumps(self.get(f"key-value-stores/{run['defaultKeyValueStoreId']}/records/RUN_SUMMARY.json") or {})
+        log.warning("Apify has no transcript of %s: %s", vid, why[:1500])
+        if re.search("NO_TRANSCRIPT|VIDEO_UNAVAILABLE", why): return None
+        raise Spent("gave no transcript and no reason", SHORT)
 
 
 SERVICES = {"transcriptapi": TranscriptAPI, "supadata": Supadata, "scrapecreators": ScrapeCreators, "apify": Apify}
@@ -226,29 +250,45 @@ def watch(vid):
     return f"https://www.youtube.com/watch?v={vid}"
 
 
-def fetch(url, params, headers, body=None, nothing=(400, 404, 422)):
+def within(limit, call):
+    """The answer of a call, or Spent when it takes longer. The timeouts of httpx are per read, so a server that sends a byte now and then could hold it forever."""
+    box = []
+
+    def work():
+        try: box.append((call(), None))
+        except BaseException as e: box.append((None, e))
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(limit)
+    if not box: raise Spent("took too long", SHORT)
+    if box[0][1]: raise box[0][1]
+    return box[0][0]
+
+
+def fetch(url, params, headers, body=None, nothing=(400, 404, 422), tries=3):
     """The JSON answer, or None for the statuses that mean there is nothing."""
-    for attempt in range(3):
+    for attempt in range(tries):
+        last = attempt == tries - 1
         try:
-            if body is None: r = httpx.get(url, params=params, timeout=60, headers=headers)
-            else: r = httpx.post(url, params=params, json=body, timeout=320, headers=headers)
+            r = within(120, lambda: httpx.get(url, params=params, timeout=60, headers=headers) if body is None else httpx.post(url, params=params, json=body, timeout=60, headers=headers))
         except httpx.HTTPError as e:
-            if attempt == 2: raise Spent("not reachable") from e
+            if last: raise Spent("not reachable", SHORT) from e
             time.sleep(2 ** attempt)
             continue
         if r.status_code in (200, 201, 202): return r.json()
         if r.status_code in nothing: return None
         if r.status_code == 401: raise Spent("does not accept its key")
         if r.status_code == 402: raise Spent("has no free credits left")
-        if r.status_code not in (408, 429, 500, 502, 503) or attempt == 2: break
+        if r.status_code not in (408, 429, 500, 502, 503) or last: break
         wait = r.headers.get("Retry-After", "")
         time.sleep(min(int(wait), 30) if wait.isdigit() else 2 ** (attempt + 1))
-    raise Spent("has reached its limit" if r.status_code in (403, 429) else f"answered with error {r.status_code}")
+    if r.status_code in (403, 429): raise Spent("has reached its limit")
+    raise Spent("took too long" if r.status_code == 408 else f"answered with error {r.status_code}", SHORT)
 
 
-def looks_like_game(text):
-    """A cheap first filter, so the model only reads videos that are full of game talk."""
-    return len(text) > 15000 and len(re.findall(TERMS, text, re.I)) * 1000 / len(text) > 1
+def looks_like_game(text, title=""):
+    """A cheap first filter, so the model only reads videos that are full of game talk, in English or Spanish."""
+    return len(text) > 15000 and (has_word(SERIES, title) or len(re.findall(TERMS, text, re.I)) * 1000 / len(text) > 0.7)
 
 
 def has_word(words, title):
@@ -318,11 +358,15 @@ def question(video, text, decks):
 
 # ---------- 4. Verify
 
+MOST_EMPTY = 0.15       # of the turns. A turn without any play happens, but not often: more means that the video or the AI left much out
+
 def verify(game, decks, min_plays=30, min_ok=0.9):
     """Check the log against the decklists and the rules it must obey. Marks each play, returns the summary."""
     names = [p["name"] for p in game["players"]]
     by_seat = {p["name"]: match_deck(p, decks) for p in game["players"]}
-    unlisted = {c for p in game["plays"] for c in p["cards"] if not by_seat.get(p["seat"])} | \
+    held = {n: {plain(c["name"]) for c in d["cards"]} for n, d in by_seat.items() if d}
+    part = {n for n, d in by_seat.items() if d and sum(c["qty"] for c in d["cards"]) < 95}      # lists that somebody never finished prove little
+    unlisted = {c for p in game["plays"] for c in p["cards"] if p["seat"] not in held or p["seat"] in part and plain(c) not in held[p["seat"]]} | \
                {c for p in game["players"] for c in p["commander"]}
     real = {plain(c["name"]): c for c in dk.lookup_cards(sorted(unlisted))} if unlisted else {}
     identity = {p["name"]: set("".join(real.get(plain(c), {}).get("colors", "") for c in p["commander"])) for p in game["players"]}
@@ -335,20 +379,23 @@ def verify(game, decks, min_plays=30, min_ok=0.9):
         if play["turn"] < last: issues.append("out of order")
         last = max(last, play["turn"])
         if play["turn"] > out.get(play["seat"], 10 ** 6): issues.append("player was already out")
-        if deck:
-            held = {plain(c["name"]) for c in deck["cards"]}
-            for i, card in enumerate(play["cards"]):
-                if plain(card) in held: continue
-                close = difflib.get_close_matches(plain(card), held, 1, 0.88)
-                if close: play["cards"][i] = fixed[card] = next(c["name"] for c in deck["cards"] if plain(c["name"]) == close[0])
-                else: strangers.append(f"{card} is not in this deck")
-        else:
-            for card in play["cards"]:
-                info = real.get(plain(card))
-                if not info: strangers.append(f"{card} is not a card")
-                elif identity.get(play["seat"]) and not set(info["colors"]) <= identity[play["seat"]]:
-                    strangers.append(f"{card} does not fit the commander's colors")
-        complete_changes(play, names, fixed, {plain(c["name"]): c for c in deck["cards"]} if deck else real)
+        for i, card in enumerate(play["cards"]):
+            mine = held.get(play["seat"], set())
+            if card.endswith(" Token") or plain(card) in mine: continue
+            close = difflib.get_close_matches(plain(card), mine, 1, 0.88)
+            if close:
+                play["cards"][i] = fixed[card] = next(c["name"] for c in deck["cards"] if plain(c["name"]) == close[0])
+                continue
+            # Creatures get stolen and copied, so another player's card may attack.
+            if play["action"] not in ("land", "cast") and any(plain(card) in cards for cards in held.values()): continue
+            if deck and play["seat"] not in part:
+                strangers.append(f"{card} is not in this deck")
+                continue
+            info = real.get(plain(card))
+            if not info: strangers.append(f"{card} is not a card")
+            elif identity.get(play["seat"]) and not set(info["colors"]) <= identity[play["seat"]]:
+                strangers.append(f"{card} does not fit the commander's colors")
+        complete_changes(play, names, fixed, {**real, **({plain(c["name"]): c for c in deck["cards"]} if deck else {})})
         if issues or strangers: play["issues"] = issues + strangers
         # A creature that attacks can be a token, a copy or stolen, so a card from outside the deck only counts against lands and spells.
         if issues or strangers and play["action"] in ("land", "cast"): counts["failed"] += 1
@@ -358,6 +405,9 @@ def verify(game, decks, min_plays=30, min_ok=0.9):
     if game["winner"] not in names: problems.append("winner unclear")
     elif game["winner"] in out: problems.append("the winner is also listed as eliminated")
     if len(game["plays"]) < min_plays: problems.append(f"only {len(game['plays'])} plays")
+    turns = max([game["turns"], *(p["turn"] for p in game["plays"])])
+    empty = turns - len({p["turn"] for p in game["plays"]})
+    if empty > max(2, turns * MOST_EMPTY): problems.append(f"{empty} of {turns} turns have no play")
     share = counts["ok"] / max(1, len(game["plays"]))
     if share < min_ok: problems.append(f"only {share:.0%} of the plays pass")
     return {"status": "needs review" if problems else "verified", "plays_ok": round(share, 3), "problems": problems,
@@ -407,7 +457,7 @@ SKIP = ["command zone #", "cz #", "the command zone |", "command zone live", "ro
         "buy", "worth it", "product", "secret lair drop", "new secret lair", "booster box", "booster pack", "what went wrong", "what's wrong", "problem", "ban list",
         "commander bans", "should be banned", "unban", "bracket system",
         "standard", "modern gameplay", "in modern", "modern discard", "pioneer", "legacy", "premodern", "pauper", "power cube", "peasant cube", "proliferate cube",
-        "canadian highlander", "dandân", "riftbound", "flesh and blood", "yugioh gameplay", "red dragon inn"]
+        "canadian highlander", "dandân", "riftbound", "flesh and blood", "yugioh gameplay", "red dragon inn", "análisis"]
 FIRST_SKIP = ["deck tech", "top 5", "top 10", "top ten", "upgrade", "unboxing", "set review", "spoiler", "podcast", "how to build", "ban list", "banned"]      # until then
 TOO_BROAD = ("booster", "banned", "upgrade", "secret lair")
 DEFAULTS = {"channels": ["@TolarianCommunityCollege"], "limit": 5, "daily": False,
@@ -490,6 +540,8 @@ class Videos:
         self.given, self.problems = stack.settings(VARIABLES, Config, lists=LISTS)
         self.state = {"blocked": None, "until": 0, "fetch_blocked": None, "fetch_until": 0, "upload_error": None, "upload_after": 0}
         self.resting = {}       # service -> (until, why)
+        self.tired = {}         # service -> how often in a row it had to rest
+        self.empty_handed = {}  # service -> how many videos in a row it had no transcript of
         self.stage = None       # what the AI does with it
         self.reading = None     # when the AI began with the current game
         self.fetching = None    # (id, title) of the video whose transcript is on its way
@@ -501,6 +553,7 @@ class Videos:
         for r in db.all("SELECT id FROM videos WHERE status='waiting'"):      # until 2026-12-24 a video waited before it had its transcript
             if not (self.texts / f"{r['id']}.txt").exists(): db.run("UPDATE videos SET status='listed', by_hand=1 WHERE id=?", r["id"])
         self.better_words()
+        self.second_chance()
         self.sort()
         llm.on_change.append(self.resume)
 
@@ -518,6 +571,29 @@ class Videos:
             new += [w for w in mine["title_skip"] if w.lower() not in (*SKIP, *TOO_BROAD)]
             self.db.set_setting("videos", {**mine, "title_skip": new[:200]})
         self.db.set_setting("videos_words", 1)
+
+    def second_chance(self):
+        """Once, for what went wrong on 2026-12-24: one service said "No transcript" of everything, Spanish games were not recognized,
+        and games passed before their corrections, or by weaker checks. No transcript is fetched again and no game is read again."""
+        if self.db.get_setting("videos_again"): return
+        mine = self.db.get_setting("videos", {})
+        if mine.get("title_skip") is not None and "análisis" not in mine["title_skip"]:
+            self.db.set_setting("videos", {**mine, "title_skip": [*mine["title_skip"], "análisis"]})
+        self.db.run("UPDATE videos SET status='listed', note=NULL WHERE status='skipped' AND note='No transcript'")
+        for r in self.db.all("SELECT id, title FROM videos WHERE status='skipped' AND note='Not a Commander game'"):
+            text = self.texts / f"{r['id']}.txt"
+            if text.exists() and looks_like_game(text.read_text(encoding="utf-8"), r["title"]): self.db.run("UPDATE videos SET status='waiting', note=NULL WHERE id=?", r["id"])
+        for r in self.db.all("SELECT id, note FROM videos WHERE status='verified' AND COALESCE(note,'') NOT LIKE ?", ACCEPTED + "%"):
+            path, text = self.matches / f"{r['id']}.json", self.texts / f"{r['id']}.txt"
+            if not path.exists() or not text.exists(): continue
+            old = json.loads(path.read_text(encoding="utf-8"))
+            judged = old["check"].get("judge") or {"rounds": 0, "found": 0, "corrected": 0}
+            game = {"is_commander_game": True, "why": "", "winner": old["winner"] or "", "turns": old["turns"], "eliminated": old["eliminated"], "plays": old["plays"],
+                    "players": [{"name": d["player"], "commander": d["commander"]} for d in old["tags"]["decks"]]}
+            owed = "could not go through" in (r["note"] or "")
+            self.save_draft(self.drafts / f"{r['id']}.json", {**judged, "game": game, "model": old["made"].partition(" with ")[2], "told": [], "closed": not owed})
+            self.db.run("UPDATE videos SET status='waiting', note=NULL, uploaded=0, added=? WHERE id=?", time.time() if owed else 0, r["id"])      # the AI may be out of requests: last
+        self.db.set_setting("videos_again", 1)
 
     def secret(self, name):
         return self.stack[name] or stack.saved(self.db, name)
@@ -544,10 +620,11 @@ class Videos:
     def usable(self, name):
         return bool(self.secret(name + "_key")) and time.time() >= self.resting.get(name, (0,))[0]
 
-    def rest(self, name, why):
-        """Asked again after a while: allowances renew, and an answer that says there are none is free."""
+    def rest(self, name, why, wait=6 * 3600):
+        """Asked again after a while: allowances renew, and an answer that says there are none is free. Longer each time in a row."""
         log.warning("%s %s", SERVICES[name].label, why)
-        self.resting[name] = (time.time() + 6 * 3600, f"{SERVICES[name].label} {why}")
+        self.tired[name] = self.tired.get(name, 0) + 1
+        self.resting[name] = (time.time() + min(wait * 2 ** (self.tired[name] - 1), 6 * 3600), f"{SERVICES[name].label} {why}")
 
     def ask(self, what, *args, names=tuple(SERVICES)):
         """The first answer from the services that have a key, can do this and aren't spent."""
@@ -556,11 +633,39 @@ class Videos:
             try:
                 return getattr(SERVICES[name](self.secret(name + "_key")), what)(*args)
             except Spent as e:
-                self.rest(name, e)
+                self.rest(name, e, e.wait)
         if not self.has_service(): raise Blocked("Set the key of a transcript service in Portainer")
         if what == "page" and not any(self.secret(n + "_key") for n in LISTERS):
             raise Blocked("Listing a channel needs a key of " + ", ".join(SERVICES[n].label for n in LISTERS[:-1]) + f" or {SERVICES[LISTERS[-1]].label}")
         raise Blocked("No transcript service can be used now: " + ", ".join(self.spent()))
+
+    def ask_transcript(self, video):
+        """What a service has of a video, or None. One that finds nothing may be wrong, so another has to agree before it counts.
+
+        The ones that found nothing are kept in `empty`. A service that finds nothing time after time is out of order, and rests.
+        """
+        said = set((video["empty"] or "").split())
+        for name, service in SERVICES.items():
+            if name in said or not self.usable(name): continue
+            try: got = service(self.secret(name + "_key")).transcript(video["id"])
+            except Spent as e:
+                self.rest(name, e, e.wait)
+                continue
+            if got and (got.get("text") or "").strip():
+                self.tired.pop(name, None)
+                self.empty_handed.pop(name, None)
+                return got
+            said.add(name)
+            self.db.run("UPDATE videos SET empty=? WHERE id=?", " ".join(sorted(said)), video["id"])
+            self.empty_handed[name] = self.empty_handed.get(name, 0) + 1
+            if self.empty_handed[name] >= 3: self.rest(name, "found no transcript of several videos in a row", 3600)
+        return None
+
+    def agreed(self, vid):
+        """Whether enough services found no transcript to believe it."""
+        said = (self.db.one("SELECT empty FROM videos WHERE id=?", vid)["empty"] or "").split()
+        keys = sum(bool(self.secret(n + "_key")) for n in SERVICES)
+        return len(said) >= 2 or keys == 1 and len(said) == 1 and self.empty_handed.get(said[0], 0) < 3
 
     def spent(self):
         return [why for until, why in self.resting.values() if time.time() < until]
@@ -616,7 +721,7 @@ class Videos:
     # ----- adding videos
 
     def resume(self):
-        self.resting.clear()
+        for x in (self.resting, self.tired, self.empty_handed): x.clear()
         self.state.update(blocked=None, until=0, fetch_blocked=None, fetch_until=0, upload_error=None, upload_after=0)
         self.nudge()
 
@@ -719,13 +824,15 @@ class Videos:
         self.resume()
 
     def next_listed(self, c):
-        """The next video to fetch: the person's own first, then the oldest of the channel that got the fewest so far."""
-        own = self.db.one("SELECT * FROM videos WHERE status='listed' AND (manual=1 OR by_hand=1) ORDER BY manual DESC, added LIMIT 1")
-        if own or not c["daily"]: return own
+        """The next video to fetch: the person's own first, then from the channel that got the fewest so far. There sure games go first, then the oldest."""
+        usable = [n for n in SERVICES if self.usable(n)]
+        rows = self.db.all("SELECT * FROM videos WHERE status='listed'" + ("" if c["daily"] else " AND (manual=1 OR by_hand=1)"))
+        rows = [r for r in rows if not usable or set(usable) - set((r["empty"] or "").split()) or (self.texts / f"{r['id']}.txt").exists()]
+        own = [r for r in rows if r["manual"] or r["by_hand"]]
+        if own: return min(own, key=lambda r: (-r["manual"], r["added"]))
         ready = [x["name"] for x in self.db.all("SELECT name FROM channels WHERE listed=1") if x["name"] in c["channels"]]
-        rows = [(self.db.one("SELECT COUNT(*) n FROM videos WHERE source=? AND status NOT IN ('listed','aside')", name)["n"], i,
-                 self.db.one("SELECT * FROM videos WHERE source=? AND status='listed' ORDER BY place LIMIT 1", name)) for i, name in enumerate(ready)]
-        return min((r for r in rows if r[2]), key=lambda r: r[:2], default=(0, 0, None))[2]
+        got = {n: self.db.one("SELECT COUNT(*) n FROM videos WHERE source=? AND status NOT IN ('listed','aside')", n)["n"] for n in ready}
+        return min((r for r in rows if r["source"] in got), key=lambda r: (got[r["source"]], ready.index(r["source"]), not has_word(SERIES, r["title"]), r["place"]), default=None)
 
     def pick(self, vid, wanted):
         """The person moves a video of a channel to the games, or away from them."""
@@ -783,13 +890,17 @@ class Videos:
         """Gets what the AI needs, and never pays for the same thing twice. Returns (status, note)."""
         local = self.texts / f"{video['id']}.txt"
         if not local.exists():
-            got = self.ask("transcript", video["id"])
-            if not got or not got.get("text"): return "skipped", "No transcript"
+            if not any(self.usable(n) for n in SERVICES): self.ask("transcript", video["id"])      # says why
+            got = self.ask_transcript(video)
+            if not got and self.agreed(video["id"]): return "skipped", "No transcript"
+            if not got:
+                if not any(self.usable(n) for n in SERVICES): self.ask("transcript", video["id"])
+                return "listed", "No transcript yet, another service has to try"
             part = local.with_suffix(".part")
             part.write_text(got["text"], encoding="utf-8")
             part.replace(local)
             self.learn(video, got)
-        if not video["manual"] and not looks_like_game(local.read_text(encoding="utf-8")): return "skipped", "Not a Commander game"
+        if not video["manual"] and not looks_like_game(local.read_text(encoding="utf-8"), video["title"]): return "skipped", "Not a Commander game"
         if not video["description"] and not video["detailed"]:      # the decklists are linked there
             try:
                 self.learn(video, self.ask("details", video["id"]))
@@ -813,12 +924,13 @@ class Videos:
             self.save_draft(draft, state)
         record, findings, wrong, score, big = self.examine(video, state["game"], decks, c)
         transcript, stopped = corrections.Transcript(text), None
-        while state["rounds"] < c["rounds"]:
+        while state["rounds"] < c["rounds"] and not state.get("closed"):
             new = [f for f in findings if f["key"] not in state["told"]]
-            if not new: break
+            if not any(f["worth"] for f in new): break      # each round is one of the few requests a day
             if self.held() == "stopped": raise Stopped
             self.stage = f"Correcting what the judge found, round {state['rounds'] + 1}"
             try: answer = self.llm.ask("videos", corrections.request(asked, state["game"], new[:60]), corrections.schema(SCHEMA))
+            except Blocked: raise      # the round is still owed, and the draft is kept
             except Problem as e:      # the game is good enough to keep without it
                 stopped = str(e)
                 break
@@ -836,6 +948,7 @@ class Videos:
         record["check"]["judge"] = {k: state[k] for k in ("rounds", "found", "corrected")}
         good = record["check"]["status"] == "verified"
         self.write((self.matches if good else self.review) / f"{vid}.json", record)
+        (self.review if good else self.matches).joinpath(f"{vid}.json").unlink(missing_ok=True)
         draft.unlink(missing_ok=True)
         self.db.run("UPDATE videos SET score=? WHERE id=?", score, vid)
         self.db.run("DELETE FROM judgements WHERE match_id=?", f"video:{vid}")      # of an earlier reading; the judge does this one again
@@ -865,13 +978,14 @@ class Videos:
         verdict = judge.judge_video(record, self.db.card)
         errors = verdict["errors"]
         bad = [(k, x) for k, p in enumerate(record["plays"]) for x in p.get("issues") or []]
-        found = [{"play": k, "text": f"{x}."} for k, x in bad] + [{"play": e["play"], "text": f"{e['title']}. {e['why']}"} for e in errors]
+        found = [{"play": k, "text": f"{x}.", "worth": record["plays"][k]["action"] in ("land", "cast")} for k, x in bad] + [{"play": e["play"], "text": f"{e['title']}. {e['why']}"} for e in errors]
         found += [{"play": None, "text": f"{x}."} for x in check["problems"] if "of the plays pass" not in x] 
         holes = judge.gaps(record, self.db.card, {x["name"] for d in decks for x in d["cards"]})
         record["check"]["gaps"] = [h["text"] for h in holes]
         found += holes
         for f in found:      # play numbers move when plays are added
             p = record["plays"][f["play"]] if f["play"] is not None else {}
+            f.setdefault("worth", True)
             f["key"] = f"{p.get('turn')} {p.get('seat')} {f['text']}"
         big = list(dict.fromkeys(e["title"] for e in errors if e["sure"] and e["severity"] == 2))
         return record, found, len(bad) + sum(e["sure"] for e in errors) + len(check["problems"]), verdict["score"], big
@@ -998,6 +1112,8 @@ class Videos:
                     status, note = "failed", f"Something went wrong: {e}"
                 self.db.run("UPDATE videos SET status=?, note=?, added=? WHERE id=? AND status='listed'", status, note, time.time(), video["id"])
             if stuck and not video: raise stuck
+            if not video and not busy and c["daily"] and self.db.one("SELECT 1 FROM videos WHERE status='listed' AND empty!=''") and self.resting:
+                raise Blocked("The videos that are left need another service: " + ", ".join(self.spent()))
             if busy or video: self.state.update(fetch_blocked=None, fetch_until=0)
             return bool(busy or video)
         except Blocked as e:
@@ -1014,8 +1130,9 @@ class Videos:
 
     def read_next(self, c):
         if self.state["blocked"] and time.time() < self.state["until"]: return False
-        more = self.read_today() < c["limit"]
-        video = self.db.one("SELECT * FROM videos WHERE status='waiting' AND (manual=1 OR by_hand=1 OR ?) ORDER BY manual DESC, by_hand DESC, added LIMIT 1", int(more))
+        begun = {f.stem for f in self.drafts.glob("*.json")}
+        rows = [r for r in self.db.all("SELECT * FROM videos WHERE status='waiting'") if r["manual"] or r["by_hand"] or r["id"] in begun or self.read_today() < c["limit"]]
+        video = min(rows, key=lambda r: (r["id"] not in begun, -r["manual"], -r["by_hand"], not has_word(SERIES, r["title"]), r["added"]), default=None)
         if not video: return False
         self.state.update(blocked=None, until=0)
         self.db.run("UPDATE videos SET status='working', note=NULL WHERE id=?", video["id"])
@@ -1035,7 +1152,7 @@ class Videos:
             log.exception("video %s failed", video["id"])
             status, note = "failed", f"Something went wrong: {e}"
         self.db.run("UPDATE videos SET status=?, note=? WHERE id=?", status, note, video["id"])
-        if not video["manual"] and not video["by_hand"]: self.db.set_setting("videos_read", [str(date.today()), self.read_today() + 1])
+        if not video["manual"] and not video["by_hand"] and video["id"] not in begun: self.db.set_setting("videos_read", [str(date.today()), self.read_today() + 1])
         return True
 
     def progress(self, c):

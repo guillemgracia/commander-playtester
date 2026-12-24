@@ -16,7 +16,7 @@ DECKS = {"Omnath, Locus of Creation": ["Misty Rainforest", "Forest", "Arbor Elf"
 
 
 def deck(commander, i):
-    cards = [{"name": n, "qty": 1, "commander": n == commander, "game_changer": False, "type": "Sorcery" if n == "Rampant Growth" else "Land"} for n in [commander, *DECKS[commander]]]
+    cards = [{"name": n, "qty": 1 if n == commander else 40, "commander": n == commander, "game_changer": False, "type": "Sorcery" if n == "Rampant Growth" else "Land"} for n in [commander, *DECKS[commander]]]
     return {"source_id": str(i), "name": commander, "bracket": 4 if i == 0 else None, "cards": cards}
 
 
@@ -185,7 +185,10 @@ def service(url, params, pages, spent=()):
     if url.endswith("/me/limits"): return Reply(200, {"data": {"monthlyUsageCycle": {"endAt": "2027-01-10T23:59:59.999Z"}, "limits": {"maxMonthlyUsageUsd": 5},
                                                                "current": {"monthlyUsageUsd": 1.25}}})
     if url.endswith("/credit-balance"): return Reply(200, {"success": True, "creditCount": 88})
-    if "api.apify.com" in url: return Reply(201, [{"video_id": IDS[0], "title": "T", "channel": "C", "text": GAME_TALK, "description": "d"}])
+    if url.endswith("/runs"): return Reply(201, {"data": {"id": "r", "status": "RUNNING"}})
+    if "actor-runs/" in url: return Reply(200, {"data": {"id": "r", "status": "SUCCEEDED", "defaultDatasetId": "d", "defaultKeyValueStoreId": "k"}})
+    if url.endswith("RUN_SUMMARY.json"): return Reply(200, {"failed": [{"error": "NO_TRANSCRIPT"}]})
+    if "api.apify.com" in url: return Reply(200, [] if "nothing" in spent else [{"video_id": IDS[0], "title": "T", "channel": "C", "text": GAME_TALK, "description": "d"}])
     if url.endswith("/me"): return Reply(200, {"plan": "Free", "maxCredits": 100, "usedCredits": 30})
     if url.endswith("/channel/latest"): return Reply(200, {"results": pages[0][:15]})
     if url.endswith("youtube/channel/videos") and "supadata" in url: return Reply(200, {"videoIds": [x["id"] for p in pages for x in p]})
@@ -591,3 +594,111 @@ def test_each_video_says_how_far_it_is(web, vids, monkeypatch):
     assert row()["status"] == "review" and row()["passed"] == 0 and "winner unclear" in row()["note"]
     web.post("/api/videos/abcdefghijk/accept")
     assert row()["passed"] == 1 and row()["note"].startswith("Accepted by you: ")
+
+
+def test_one_service_alone_cannot_say_there_is_no_transcript(web, vids, monkeypatch, services):
+    calls, spent, pages = services
+    pages[0] = [item(f"{c * 11}") for c in "abcdefgh"]
+    vids.stack.update(transcriptapi_key="k", apify_key="k")
+    web.put("/api/videos/config", json={"channels": ["@c"], "limit": 1})
+    web.post("/api/videos/search")
+    while step(vids): pass
+    web.put("/api/videos/config", json={"daily": True})
+    answer(monkeypatch, game())
+    spent += ["transcriptapi.com", "nothing"]
+    while step(vids): pass
+    ch = channel(web)
+    assert ch["to_fetch"] == 8 and ch["skipped"] == 0                     # Apify rests after three, and the rest is not even asked for
+    assert sum(u.endswith("/runs") for u, _ in calls) == 3 and "several videos in a row" in web.get("/api/videos").json()["fetch_blocked"]
+    spent.clear()
+    vids.resume()
+    while step(vids): pass
+    assert channel(web)["to_fetch"] == 0 and channel(web)["skipped"] == 0
+
+
+def test_a_hanging_request_is_given_up():
+    with pytest.raises(v.Spent) as e: v.within(.05, lambda: time.sleep(1))
+    assert e.value.wait == v.SHORT and v.within(1, lambda: 5) == 5
+
+
+def test_a_short_problem_is_a_short_rest(vids):
+    vids.rest("apify", "x", 600)
+    first = vids.resting["apify"][0] - time.time()
+    vids.rest("apify", "x", 600)
+    assert first < 601 and 1190 < vids.resting["apify"][0] - time.time() < 1201
+
+
+def test_spanish_games_and_sure_series_are_recognized():
+    assert v.looks_like_game("Robo carta, enderezo, juego una tierra y ataco con la criatura. " * 300)
+    assert not v.looks_like_game("Hoy hablamos de mi viaje a la playa con toda la familia. " * 300)
+    assert v.looks_like_game("Well, hello there my friends. " * 600, "COMMANDER ep.4 | Los mazos")
+
+
+def test_an_unfinished_decklist_proves_little(monkeypatch):
+    monkeypatch.setattr(v.dk, "lookup_cards", lambda names: [info(n, colors="W" if n == "Plains" else "WUBRG") for n in names if n != "Nonsense"])
+    lists = all_decks()
+    for c in lists[0]["cards"]: c["qty"] = 1
+    g = game()
+    g["plays"][0]["cards"] = ["Plains"]
+    g["plays"][3]["cards"] = ["Nonsense"]
+    v.verify(g, lists)
+    assert "issues" not in g["plays"][0] and g["plays"][3]["issues"] == ["Nonsense is not a card"]
+    lists[0]["cards"][1]["qty"] = 99
+    v.verify(g, lists)
+    assert g["plays"][0]["issues"] == ["Plains is not in this deck"]
+
+
+def test_a_game_with_many_empty_turns_does_not_pass():
+    g = game()
+    g["plays"] = [p for p in g["plays"] if p["turn"] not in range(10, 17)]
+    check, _ = v.verify(g, all_decks(), min_plays=5)
+    assert check["problems"] == ["7 of 36 turns have no play"]
+
+
+def test_a_game_waits_for_its_corrections(web, vids, monkeypatch):
+    g = game()
+    g["plays"][4]["cards"] = ["Not A Card At All"]
+    asked = []
+    def ask(_, prompt, *more):
+        asked.append("<findings>" in prompt)
+        if len(asked) == 2: raise llm.Blocked("limit", time.time() + 99)
+        return llm.Answer(fix() if asked[-1] else g, "test")
+    monkeypatch.setattr(main.llm, "ask", ask)
+    upload(web)
+    step(vids)
+    row = lambda: web.get("/api/videos/list").json()[0]
+    assert row()["status"] == "waiting" and row()["done"] == 2 and web.get("/api/videos").json()["until"]
+    vids.resume()
+    step(vids)
+    assert asked == [False, True, True] and row()["done"] == 3
+
+
+def test_what_went_wrong_gets_a_second_chance_once(web, vids, monkeypatch):
+    answer(monkeypatch, game())
+    upload(web)
+    step(vids)
+    passed = json.loads((vids.matches / "abcdefghijk.json").read_text())
+    for i, note in (("aaaaaaaaaaa", "No transcript"), ("bbbbbbbbbbb", "Not a Commander game"), ("ccccccccccc", "Not a Commander game: 1v1")):
+        vids.add({"id": i, "title": "COMMANDER ep. 3"}, "skipped", note=note)
+        if i[0] != "a": (vids.texts / f"{i}.txt").write_text(GAME_TALK)
+    vids.db.set_setting("videos_again", None)
+    vids.second_chance()
+    vids.second_chance()
+    assert vids.db.one("SELECT status FROM videos WHERE id='abcdefghijk'")["status"] == "waiting"
+    assert {r["id"][:2]: r["status"] for r in vids.db.all("SELECT id, status FROM videos")} == {"ab": "waiting", "aa": "listed", "bb": "waiting", "cc": "skipped"}
+    vids.db.run("DELETE FROM videos WHERE id!='abcdefghijk'")
+    monkeypatch.setattr(main.llm, "ask", lambda *a: pytest.fail("checked again without the AI"))
+    step(vids)
+    again = json.loads((vids.matches / "abcdefghijk.json").read_text())
+    assert again["plays"] == passed["plays"] and again["made"] == passed["made"]
+
+
+def test_sure_games_are_read_first(web, vids, monkeypatch):
+    seen = []
+    monkeypatch.setattr(main.llm, "ask", lambda _, prompt, *m: seen.append("Shuffle Up" in prompt) or llm.Answer({**game(), "is_commander_game": False}, "t"))
+    for n, (i, t) in enumerate((("aaaaaaaaaaa", "EDH talk"), ("bbbbbbbbbbb", "Shuffle Up & Play 9"))):
+        vids.add({"id": i, "title": t}, "waiting", added=n)
+        (vids.texts / f"{i}.txt").write_text(GAME_TALK)
+    step(vids)
+    step(vids)
+    assert seen == [True, False]
