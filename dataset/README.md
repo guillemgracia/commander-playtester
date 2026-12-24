@@ -9,7 +9,7 @@ The app keeps every finished match in one SQLite file, `matches.db`: playtests, 
 | Table | One row for each | Holds |
 |---|---|---|
 | `matches` | match | source, playtest, date, seed, Forge version and engine commit, who started, winner, turns, cut off or timed out, `split`, what the source could not see (`unknown`), the source's own checks (`quality`) |
-| `seats` | player in a match | who chose (AI, LLM or person), commander, deck, bracket and where it came from, won, mulligans, elimination, how much of the deck the AI can play (`ai_knows`, `ai_weak`), and all other statistics in `stats` |
+| `seats` | player in a match | who chose (AI, LLM or person), commander, deck, bracket and where it came from, won, mulligans, elimination, how much of the deck the AI can play (`ai_knows`, `ai_weak`), whether that AI really made the choices (`player_doubt`), and all other statistics in `stats` |
 | `decks`, `deck_cards` | version of a deck, card in it | the exact list that was played. A changed deck is a new row |
 | `records` | match with its plays | the choices or plays, gzipped, with counts |
 | `judgements` | judged match | `score`: 0 good, 1 simple mistake, 2 invalid. No row means nobody judged it, not that it is good |
@@ -33,6 +33,7 @@ with Library("matches.db") as lib:
 - **Good and faulty matches.** Nothing is thrown away. `matches()` leaves out score 2 unless you ask: `score=0` gives the clean ones, `score=[1, 2]` those with errors, `noted=True` those you wrote notes about. `match.info["score"]` is yours or else the judge's, and None when there is none.
 - **Your notes.** `match.notes` has them all, and each choice carries the ones about it in `choice["notes"]`. A note about something that was not done, or about a video game, has no choice, only its step and turn.
 - **Splits.** One match in ten is `test` and one in ten `validation`. The split comes from the decks, AIs and seed, so it never changes and one game is never on two sides. To test on decks the model has never met, use `without_commander` for training and `commander` for the test.
+- **Look-ahead games from before 24 December 2026.** Forge's look-ahead AI crashed partway through most Commander games, and Forge's standard rules then played on under its name. The engine has the fix since commit `e70e636`. Nothing in an older game says whether or when it happened, so every look-ahead seat of a game without `engine_revision` has a `player_doubt`. The plays are real and legal; only who chose them is uncertain. `match.choices(player="mc", sure_player=True)` leaves those seats out.
 - **Hidden cards.** Choices hold only what the choosing player could see. Replays show every hand, so they are not in the database.
 - **Brackets.** `bracket_from` is `person` (set in the app), `source` (Archidekt, EDHREC or the video's creator), `estimated` (from Game Changers) or `unknown`.
 - **Playtests from before the database.** Their choices were matched to them by decks, winner, turns and the spells cast. Records whose playtest had been deleted have an id starting with `forge-record:` and no brackets.

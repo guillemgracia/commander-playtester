@@ -16,8 +16,9 @@ PAGES['#/library'] = {draw: async () => {
       h('tbody', {}, ...r.sources.map(s => cells([SOURCE[s.source] || s.source, n(s.matches), n(s.recorded), n(s.steps), n(s.judged)]))))) : h('p', {class: 'dim'}, 'No matches yet.'),
     h('dl', {class: 'facts'},
       fact('Ready to train on', n(usable)), fact('Used to learn', n(r.splits.train || 0)), fact('Kept for checking', n(r.splits.validation || 0)), fact('Kept for the final test', n(r.splits.test || 0)),
-      fact('Deck versions', n(r.decks)), fact('Over the time limit', n(r.timed_out)), fact('Reviewed by you', n(r.reviewed)), fact('Your notes', n(r.notes)), ...(judged ? SCORE.map((t, i) => fact('Scored: ' + t.toLowerCase(), n(r.scores[i] || 0))) : [])),
-    h('p', {class: 'dim small', style: 'margin-top:20px'}, 'Ready to train on leaves out games that were cut off, games played twice, games without their plays, and matches scored as invalid. They stay in the file with their score, so you can also study what went wrong. Your own score goes before the judge\'s, and matches without a score are included.')));
+      fact('Deck versions', n(r.decks)), fact('Over the time limit', n(r.timed_out)), ...(r.doubtful ? [fact('Look-ahead in doubt', n(r.doubtful))] : []), fact('Reviewed by you', n(r.reviewed)), fact('Your notes', n(r.notes)), ...(judged ? SCORE.map((t, i) => fact('Scored: ' + t.toLowerCase(), n(r.scores[i] || 0))) : [])),
+    h('p', {class: 'dim small', style: 'margin-top:20px'}, 'Ready to train on leaves out games that were cut off, games played twice, games without their plays, and matches scored as invalid. They stay in the file with their score, so you can also study what went wrong. Your own score goes before the judge\'s, and matches without a score are included.'),
+    r.doubtful > 0 && h('p', {class: 'dim small'}, 'Look-ahead in doubt: matches played before the look-ahead AI was fixed. Forge\'s standard AI may have made many of its plays. They are tagged and stay in the file.')));
 }};
 (() => {
   const mark = () => { const a = $('#library'); location.hash === '#/library' ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); };

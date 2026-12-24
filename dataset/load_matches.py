@@ -38,10 +38,11 @@ class Match:
         text = gzip.decompress(self._lib.rows("SELECT data FROM records WHERE match_id=?", self.id)[0]["data"]).decode()
         return json.loads(text) if self.info["record_kind"] == "plays" else [json.loads(x) for x in text.split("\n") if x.strip()]
 
-    def choices(self, player=None, decision=None, real=False):
-        """The choices in order (engine/docs/decision-format.md), each with `match`, `seat_index`, `player`, `bracket`, `won` and the
-        person's `notes` about it added.
-        `real` leaves out plays that offered nothing but passing. A video game has no choices; see `raw`."""
+    def choices(self, player=None, decision=None, real=False, sure_player=False):
+        """The choices in order (engine/docs/decision-format.md), each with `match`, `seat_index`, `player`, `player_doubt`,
+        `bracket`, `won` and the person's `notes` about it added.
+        `real` leaves out plays that offered nothing but passing. `sure_player` leaves out seats whose `player_doubt` says that
+        another AI may have made the choices. A video game has no choices; see `raw`."""
         if self.info["record_kind"] != "choices":
             return
         seats = {s["record_name"]: s for s in self.seats}
@@ -49,9 +50,11 @@ class Match:
             s = seats[c["seat"]]
             if (player and s["player"] not in _set(player)) or (decision and c["decision"] not in _set(decision)):
                 continue
+            if sure_player and s["player_doubt"]:
+                continue
             if real and c["decision"] == "play" and len(c["options"]) < 2:
                 continue
-            yield {**c, "match": self.id, "seat_index": s["seat"], "player": s["player"], "bracket": s["bracket"], "won": s["won"],
+            yield {**c, "match": self.id, "seat_index": s["seat"], "player": s["player"], "player_doubt": s["player_doubt"], "bracket": s["bracket"], "won": s["won"],
                    "notes": [n for n in self.notes if n["choice"] == c["n"]]}
 
 
@@ -59,6 +62,8 @@ class Library:
     def __init__(self, path):
         self.con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         self.con.row_factory = sqlite3.Row
+        if self.con.execute("PRAGMA user_version").fetchone()[0] < 2:
+            raise ValueError(f"{path} is from an older version of the app. Download it again")
 
     def __enter__(self):
         return self
