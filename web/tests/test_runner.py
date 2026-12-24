@@ -41,7 +41,7 @@ def test_a_run_gets_all_its_games_or_none(runner, monkeypatch):
 
     def full_disk(sql, *args):
         written.append(sql.startswith("INSERT INTO games"))
-        if sum(written) == 8:
+        if written[-1] and sum(written) == 8:
             raise OSError("disk full")
         return write(sql, *args)
     monkeypatch.setattr(db, "run", full_disk)
