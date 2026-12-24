@@ -42,7 +42,7 @@ const Matches = (() => {
   const dated = m => m.created ? when(m.created) : m.date ? new Date(m.date + 'T12:00').toLocaleDateString([], {day: 'numeric', month: 'short', year: 'numeric'}) : '';
   function row(m) {
     return h('li', {}, h('a', {href: '#/match/' + encodeURIComponent(m.id)},
-      h('span', {class: 'mmeta'}, [SOURCE[m.source], m.channel, dated(m), m.turns && many(m.turns, 'turn')].filter(Boolean).join(' · ')), m.title && h('strong', {}, m.title),
+      h('span', {class: 'mmeta'}, [SOURCE[m.source], m.channel, dated(m), m.turns && many(m.turns, 'turn')].filter(Boolean).join(' · '), Judge.badge(m.score)), m.title && h('strong', {}, m.title),
       h('span', {class: 'mplayers'}, ...m.players.map(p => h('span', {class: p.name === m.winner ? 'won' : ''}, h('b', {}, p.name), h('small', {}, p.commander.join(' + ') || ' '),
         p.name === m.winner && h('em', {}, 'Winner')))), !m.winner && h('small', {class: 'dim'}, m.finished ? 'No winner recorded' : 'Stopped before the end')));
   }
@@ -291,9 +291,10 @@ const Matches = (() => {
     const [hideRow] = tick2('Show hidden cards', hidden, on => { hidden = on; localStorage.hidden = on ? 'yes' : 'no'; draw(true); });
     const lines = states.map((s, n) => h('button', {class: s.frame.kind === 'turn' ? 'turn' : '', onclick: () => seek(n)}, s.frame.text)), log = h('div', {class: 'steps', 'aria-label': 'Every step'}, ...lines);
     let marked = null;
+    const verdict = Judge.mount(m.id, seats, lines, n => { run(false); seek(n); }, n => states[n]?.frame.turn);
     const root = h('div', {class: 'mv'}, h('header', {}, h('a', {href: '#/matches'}, 'All matches'), h('strong', {}, m.title || seats.join(', ')),
-      m.url && /^https:\/\//.test(m.url) && h('a', {href: m.url, target: '_blank', rel: 'noreferrer'}, 'Source')),
-      stage, h('aside', {}, big, log),
+      m.url && /^https:\/\//.test(m.url) && h('a', {href: m.url, target: '_blank', rel: 'noreferrer'}, 'Source'), verdict.button),
+      stage, h('aside', {}, big, log, verdict.panel),
       h('div', {class: 'zooms'}, h('button', {onclick: () => { setFollow(false); whole(true); }}, 'Whole table'), ...seats.map((n, i) => h('button', {title: n, onclick: () => { setFollow(false); seat(i); }}, n)),
         h('button', {'aria-label': 'Zoom out', onclick: () => { setFollow(false); zoom(1 / 1.4, undefined, undefined, true); }}, '−'), h('button', {'aria-label': 'Zoom in', onclick: () => { setFollow(false); zoom(1.4, undefined, undefined, true); }}, '+')),
       h('div', {class: 'controls'}, now, slider, h('div', {class: 'row'}, h('button', {class: 'quiet', 'aria-label': 'One step back', onclick: () => seek(at - 1)}, 'Back'), play,
@@ -321,7 +322,7 @@ const Matches = (() => {
         await new Promise(ok => setTimeout(ok, 3000));
       }
     })();
-    return {stop() { alive = playing = false; clearTimeout(timer); resize.disconnect(); removeEventListener('pointermove', drag); removeEventListener('pointerup', drop); removeEventListener('pointercancel', drop); removeEventListener('keydown', keys); }};
+    return {stop() { alive = playing = false; verdict.stop(); clearTimeout(timer); resize.disconnect(); removeEventListener('pointermove', drag); removeEventListener('pointerup', drop); removeEventListener('pointercancel', drop); removeEventListener('keydown', keys); }};
   }
   return self;
 })();

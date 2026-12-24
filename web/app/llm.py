@@ -1,0 +1,325 @@
+"""One way to ask any vendor's model for a JSON answer, with the vendor and model chosen per task in the settings.
+
+Claude runs through Claude Code, so the owner's plan works. Every other vendor is reached through the chat completions API that OpenAI
+started and the rest copied, which also covers programs on the person's own PC such as Ollama.
+"""
+import asyncio
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+from dataclasses import dataclass, field
+
+import httpx
+import jsonschema
+from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKError, RateLimitEvent, ResultMessage, query
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+
+from . import decks as dk
+from .agent import MODELS, PROBLEMS, credentials, limit_reached
+
+log = logging.getLogger("llm")
+
+# what the models are used for. A task without a choice of its own follows the first one
+TASKS = {"videos": "Reads the transcripts", "judge": "Judges the matches"}
+CLAUDE = "claude"
+VENDORS = {     # formats: how to ask for JSON, best first
+    "openai": {"label": "OpenAI", "url": "https://api.openai.com/v1", "site": "https://platform.openai.com/api-keys", "env": "OPENAI_API_KEY"},
+    "gemini": {"label": "Google Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai", "site": "https://aistudio.google.com/apikey",
+               "env": "GEMINI_API_KEY"},
+    "openrouter": {"label": "OpenRouter", "url": "https://openrouter.ai/api/v1", "site": "https://openrouter.ai/settings/keys", "env": "OPENROUTER_API_KEY"},
+    "deepseek": {"label": "DeepSeek", "url": "https://api.deepseek.com", "site": "https://platform.deepseek.com/api_keys", "env": "DEEPSEEK_API_KEY",
+                 "formats": ("json_object", None)},
+    "mistral": {"label": "Mistral", "url": "https://api.mistral.ai/v1", "site": "https://console.mistral.ai/api-keys", "env": "MISTRAL_API_KEY"},
+    "custom": {"label": "Another service, or a model on your PC", "url": None, "site": None, "env": "CUSTOM_LLM_KEY"},
+}
+FORMATS = ("json_schema", "json_object", None)
+SECRETS = {"claude_token": "CLAUDE_CODE_OAUTH_TOKEN", "anthropic_key": "ANTHROPIC_API_KEY", **{f"{k}_key": v["env"] for k, v in VENDORS.items()}}
+NOT_CHAT = re.compile(r"embed|whisper|tts|audio|realtime|transcri|speech|image|dall-e|sora|veo|imagen|moderation|ocr|rerank|lyria|aqa", re.I)
+TOO_LONG = 2400     # seconds for one answer
+
+
+class Problem(Exception):
+    """This one cannot be done, for a reason the person can act on."""
+
+
+class Blocked(Problem):
+    """Nothing can be done until something changes: a missing key, spent credits, a full Claude plan."""
+    def __init__(self, text, until=None):
+        super().__init__(text)
+        self.until = until
+
+
+@dataclass
+class Answer:
+    data: dict
+    model: str                                   # vendor and model, to keep with the result
+    usage: dict = field(default_factory=dict)    # {"input", "output"} tokens, empty when the vendor doesn't say
+
+
+class Choice(BaseModel):
+    vendor: str
+    model: str = Field(min_length=1, max_length=200)
+
+
+class Settings(BaseModel):
+    tasks: dict[str, Choice | None] = {}      # null: follow the first task
+    custom_url: str | None = Field(None, max_length=500)
+    keys: dict[str, str] = {}      # only ever written: left out they stay, empty they are removed
+
+
+class LLM:
+    def __init__(self, db, agent):
+        self.db, self.agent = db, agent
+        self.stack = {k: (os.environ.get(v) or "").strip() for k, v in SECRETS.items()}
+        self.on_change = []      # called after the settings change
+        self.apply_claude()
+
+    # ----- settings
+
+    def secret(self, name):
+        return self.db.get_setting("secret:" + name) or self.stack[name]
+
+    def apply_claude(self):
+        """The deck chat shares this Claude sign-in."""
+        for name in ("claude_token", "anthropic_key"):
+            os.environ[SECRETS[name]] = self.secret(name)
+        self.agent.env = credentials()
+
+    def choice(self, task):
+        """(vendor, model) for a task."""
+        chosen = self.db.get_setting("llm", {})
+        c = chosen.get(task) or chosen.get(next(iter(TASKS)))
+        if c: return c["vendor"], c["model"]
+        old = self.db.get_setting("videos", {}).get("model")      # from before other vendors were on offer
+        return CLAUDE, old if old in MODELS else self.agent.model
+
+    def url(self, vendor):
+        return VENDORS[vendor]["url"] or self.db.get_setting("llm_url", "")
+
+    def ready(self, vendor):
+        if vendor == CLAUDE: return self.agent.env is not None
+        return bool(self.url(vendor)) and (vendor == "custom" or bool(self.secret(vendor + "_key")))
+
+    def public(self):
+        chosen = self.db.get_setting("llm", {})
+        return {"tasks": [{"id": t, "label": label, "vendor": self.choice(t)[0], "model": self.choice(t)[1], "follows": i > 0 and t not in chosen}
+                          for i, (t, label) in enumerate(TASKS.items())],
+                "vendors": [{"id": CLAUDE, "label": "Claude", "site": None, "ready": self.ready(CLAUDE)},
+                            *({"id": k, "label": v["label"], "site": v["site"], "ready": self.ready(k)} for k, v in VENDORS.items())],
+                "custom_url": self.url("custom"),
+                "secrets": {k: "settings" if self.db.get_setting("secret:" + k) else "stack" if self.stack[k] else None for k in SECRETS}}
+
+    def configure(self, body):
+        for task, c in body.tasks.items():
+            if task not in TASKS or c and c.vendor != CLAUDE and c.vendor not in VENDORS: raise dk.DeckError("The app does not know that AI")
+        if set(body.keys) - set(SECRETS): raise dk.DeckError("The app does not know that key")
+        url = (body.custom_url or "").strip().rstrip("/")
+        if url and not re.match(r"https?://[^\s/]", url): raise dk.DeckError("The address must start with http:// or https://")
+        for name, value in body.keys.items():
+            self.db.set_setting("secret:" + name, value.strip())
+        if body.custom_url is not None:
+            self.db.set_setting("llm_url", url)
+        if body.tasks:
+            new = {**self.db.get_setting("llm", {}), **{t: c and c.model_dump() for t, c in body.tasks.items()}}
+            self.db.set_setting("llm", {t: c for t, c in new.items() if c})
+        self.apply_claude()
+        for f in self.on_change: f()
+
+    def models(self, vendor):
+        """[(id, label)] the vendor offers today."""
+        if vendor == CLAUDE: return list(MODELS.items())
+        if vendor not in VENDORS: raise dk.DeckError("The app does not know that AI")
+        try:
+            r = httpx.get(self.url(vendor) + "/models", headers=self._headers(vendor), timeout=30)
+            if r.status_code != 200: raise _failure(vendor, r.status_code, r.text)
+            rows = r.json()["data"]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            raise dk.DeckError(f"{self._who(vendor)} did not send its list of models: {e}") from e
+        except (Problem, Unsupported) as e:
+            raise dk.DeckError(str(e)) from e
+        ids = sorted({m["id"].removeprefix("models/") for m in rows
+                      if "supported_parameters" not in m or {"structured_outputs", "response_format"} & set(m["supported_parameters"] or [])})
+        return [(i, i) for i in ids if not NOT_CHAT.search(i)]
+
+    # ----- asking
+
+    def ask(self, task, prompt, schema, system=""):
+        """An Answer whose data fits the JSON schema. Blocks for minutes, so never call it from a request."""
+        vendor, model = self.choice(task)
+        if not self.ready(vendor):
+            raise Blocked("Reading needs your Claude account. Add it in the settings" if vendor == CLAUDE else f"Add the key of {self._who(vendor)} in the settings"
+                          if vendor != "custom" else "Add the address of your own AI service in the settings")
+        if vendor == CLAUDE:
+            data, usage = asyncio.run(self._claude(model, prompt, schema, system))
+        else:
+            data, usage = self._other(vendor, model, prompt, schema, system)
+        return Answer(data, model if vendor == CLAUDE else f"{vendor} {model}", usage)
+
+    async def _claude(self, model, prompt, schema, system):
+        """Claude Code runs without any tool: it only reads and answers."""
+        result, problem, resets = None, None, None
+        with tempfile.TemporaryDirectory() as empty:
+            options = ClaudeAgentOptions(
+                tools=[], strict_mcp_config=True, setting_sources=[], permission_mode="dontAsk", verbatim_prompts=True, model=model,
+                system_prompt=system or None, effort="medium", cwd=empty, output_format={"type": "json_schema", "schema": schema},
+                stderr=lambda line: log.warning("claude: %s", line),
+                env={**self.agent.env, "CLAUDE_CONFIG_DIR": str(self.agent.home), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_TOOL_SEARCH": "false", "CLAUDE_CODE_MAX_RETRIES": "3",
+                     "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000"})
+            try:
+                async with asyncio.timeout(TOO_LONG):
+                    async for m in query(prompt=prompt, options=options):
+                        if isinstance(m, RateLimitEvent) and m.rate_limit_info.status == "rejected":
+                            problem, resets = limit_reached(m.rate_limit_info.resets_at), m.rate_limit_info.resets_at
+                        elif isinstance(m, AssistantMessage) and m.error:
+                            problem = problem or PROBLEMS.get(m.error)
+                        elif isinstance(m, ResultMessage):
+                            result = m
+            except TimeoutError as e:
+                raise Problem("Claude took more than 40 minutes") from e
+            except ClaudeSDKError as e:
+                if not problem:
+                    raise Problem(f"Claude Code stopped with an error: {e}") from e
+        if problem and not (result and result.structured_output):
+            raise Blocked(problem, resets)
+        if result and result.stop_reason == "refusal":
+            raise Problem("Claude declined to answer")
+        if not result or result.is_error or not result.structured_output:
+            raise Problem(f"Claude gave no usable answer: {(result and (result.result or result.subtype)) or 'no reply'}")
+        u = result.usage or {}
+        read = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        return result.structured_output, {"input": read, "output": u.get("output_tokens") or 0} if u else {}
+
+    def _who(self, vendor):
+        return "Your own AI service" if vendor == "custom" else VENDORS[vendor]["label"]
+
+    def _headers(self, vendor):
+        key = self.secret(vendor + "_key")
+        return {"Authorization": f"Bearer {key}"} if key else {}
+
+    def _other(self, vendor, model, prompt, schema, system):
+        """Asks for JSON in the strictest way the model takes, checks it, and lets the model correct itself once."""
+        formats, usage = list(VENDORS[vendor].get("formats", FORMATS)), {}
+        told = "Answer with one JSON object and nothing else. It must fit this JSON schema:\n" + json.dumps(schema, ensure_ascii=False)
+        mistake = None
+        for _ in range(2):
+            while True:
+                strict = formats[0] == "json_schema"
+                text = prompt if strict else f"{prompt}\n\n{told}"
+                if mistake: text += f"\n\nYour previous answer could not be used: {mistake}. Answer again, in full."
+                body = {"model": model, "stream": True, "messages": [*([{"role": "system", "content": system}] if system else []), {"role": "user", "content": text}]}
+                if strict: body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}
+                elif formats[0]: body["response_format"] = {"type": formats[0]}
+                if vendor in ("openai", "gemini", "openrouter", "custom"): body["stream_options"] = {"include_usage": True}
+                if vendor == "openrouter" and formats[0]: body["provider"] = {"require_parameters": True}
+                try:
+                    answer, spent = self._stream(vendor, body)
+                    break
+                except Unsupported as e:
+                    if len(formats) == 1: raise Problem(f"{self._who(vendor)} refused the request: {e}") from e
+                    log.info("%s %s does not take %s: %s", vendor, model, formats[0], e)
+                    formats.pop(0)
+            usage = {k: usage.get(k, 0) + v for k, v in spent.items()}
+            if spent.get("input") and spent["input"] < len(text) / 12:
+                raise Problem(f"{model} read only the beginning. Give it a longer context (in Ollama, set OLLAMA_CONTEXT_LENGTH) or choose another model")
+            try:
+                data = json.loads(_only_json(answer))
+                jsonschema.validate(data, schema)
+                return data, usage
+            except ValueError:
+                mistake = "it was not valid JSON"
+            except jsonschema.ValidationError as e:
+                mistake = f"{e.json_path}: {e.message[:300]}"
+        raise Problem(f"{model} gave no usable answer, {mistake}. Try another model")
+
+    def _stream(self, vendor, body):
+        """(text, usage) of one request. Streamed, because a silent connection is cut long before a long answer is ready."""
+        who, deadline = self._who(vendor), time.time() + TOO_LONG
+        for attempt in range(4):
+            parts, usage, end = [], {}, None
+            try:
+                with httpx.stream("POST", self.url(vendor) + "/chat/completions", json=body, headers=self._headers(vendor),
+                                  timeout=httpx.Timeout(30, read=900)) as r:
+                    if r.status_code != 200:
+                        r.read()
+                        if r.status_code in (429, 500, 502, 503, 504, 529) and attempt < 3:
+                            wait = r.headers.get("Retry-After", "")
+                            time.sleep(min(int(wait), 60) if wait.isdigit() else 5 * 2 ** attempt)
+                            continue
+                        raise _failure(who, r.status_code, r.text)
+                    for line in r.iter_lines():
+                        if time.time() > deadline: raise Problem(f"{who} took more than 40 minutes")
+                        if not line.startswith("data:") or line[5:].strip() == "[DONE]": continue
+                        chunk = json.loads(line[5:])
+                        if chunk.get("error"): raise Problem(f"{who} stopped with an error: {_message(chunk)}")
+                        if u := chunk.get("usage"): usage = {"input": u.get("prompt_tokens") or 0, "output": u.get("completion_tokens") or 0}
+                        for c in chunk.get("choices") or []:
+                            delta = c.get("delta") or {}
+                            if delta.get("refusal"): raise Problem(f"{who} declined to answer")
+                            if isinstance(delta.get("content"), str): parts.append(delta["content"])
+                            end = c.get("finish_reason") or end
+            except httpx.ConnectError as e:
+                if attempt == 3: raise Blocked(f"{who} cannot be reached: {e}") from e
+                time.sleep(2 ** attempt)
+                continue
+            except (httpx.HTTPError, json.JSONDecodeError) as e:
+                raise Problem(f"The connection to {who} broke off: {e}") from e
+            if end == "content_filter": raise Problem(f"{who} declined to answer")
+            if end == "length": raise Problem(f"The answer was too long for {body['model']}. Choose a model with a larger output")
+            return "".join(parts), usage
+
+
+class Unsupported(Exception):
+    """The vendor didn't take the request as it was written."""
+
+
+def _message(data):
+    e = data.get("error", data) if isinstance(data, dict) else data
+    return str(e.get("message") or e if isinstance(e, dict) else e)[:300]
+
+
+def _failure(who, code, text):
+    """The exception for an answer that isn't 200."""
+    who = VENDORS[who]["label"] if who in VENDORS else who
+    try:
+        data = json.loads(text)
+        said = _message(data[0] if isinstance(data, list) and data else data)
+    except ValueError:
+        said = text[:300]
+    if code == 400 and re.search(r"api.?key", said, re.I) or code in (401, 403): return Blocked(f"{who} does not accept the key in the settings: {said}")
+    if code == 402: return Blocked(f"{who} has no credit left: {said}")
+    if code == 404: return Blocked(f"{who} does not have the model that is chosen in the settings: {said}")
+    if code == 429: return Blocked(f"{who}'s limit was reached: {said}")
+    if code == 413 or re.search(r"context.{0,20}(length|window)|too (long|many tokens)|maximum.{0,30}tokens", said, re.I): return Problem(f"This is too long for the model: {said}")
+    if code in (400, 422): return Unsupported(said)
+    return Problem(f"{who} answered with error {code}: {said}")
+
+
+def _only_json(text):
+    """The object in an answer that may come with thoughts or a code fence around it."""
+    text = re.sub(r"^\s*<think>.*?</think>", "", text, flags=re.S)
+    return text[text.find("{"):text.rfind("}") + 1]
+
+
+def routes(llm):
+    router = APIRouter(prefix="/api/llm")
+
+    @router.get("")
+    def view():
+        return llm.public()
+
+    @router.put("")
+    def configure(body: Settings):
+        llm.configure(body)
+        return llm.public()
+
+    @router.get("/{vendor}/models")
+    def models(vendor: str):
+        if not llm.ready(vendor) and vendor != CLAUDE: raise dk.DeckError("Save its key first, then its models are listed here")
+        return [{"id": i, "label": label} for i, label in llm.models(vendor)]
+
+    return router

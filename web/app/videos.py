@@ -1,9 +1,8 @@
 """Turns creators' videos and uploaded transcripts into short, checked Commander game logs.
 
-One worker takes videos from a queue: transcript, is it a Commander game, reduce it with Claude, verify, tag, upload to GitHub.
+One worker takes videos from a queue: transcript, is it a Commander game, reduce it with an AI model, verify, tag, upload to GitHub.
 Finished games are JSON files in `matches/`, next to the database; doubtful ones wait in `review/`. Full transcripts never leave the PC.
 """
-import asyncio
 import base64
 import binascii
 import difflib
@@ -14,7 +13,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 import threading
 import time
 import zipfile
@@ -22,12 +20,11 @@ from datetime import date
 from pathlib import Path
 
 import httpx
-from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKError, RateLimitEvent, ResultMessage, query
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from . import decks as dk
-from .agent import MODELS, PROBLEMS, credentials, limit_reached
+from .llm import Blocked, Problem
 
 log = logging.getLogger("videos")
 
@@ -79,17 +76,6 @@ SCHEMA = obj(
                                              seat=TEXT, card=TEXT, count=NUMBER, **{"from": ZONE, "to": ZONE}, token=FLAG, controller=TEXT)},
                                          life={"type": "array", "items": obj(seat=TEXT, life=NUMBER)})},
     eliminated={"type": "array", "items": obj(seat=TEXT, turn=NUMBER)})
-
-
-class Problem(Exception):
-    """This video cannot be read, for a reason the person can act on."""
-
-
-class Blocked(Problem):
-    """No video can be read until something changes: a missing key, spent credits, a full Claude plan."""
-    def __init__(self, text, until=None):
-        super().__init__(text)
-        self.until = until
 
 
 # ---------- 1. Videos and transcripts
@@ -228,7 +214,7 @@ def fetch(url, params, headers, body=None, nothing=(400, 404, 422)):
 
 
 def looks_like_game(text):
-    """A cheap first filter, so Claude only reads videos that are full of game talk."""
+    """A cheap first filter, so the model only reads videos that are full of game talk."""
     return len(text) > 15000 and len(re.findall(TERMS, text, re.I)) * 1000 / len(text) > 1
 
 
@@ -279,38 +265,10 @@ def match_deck(player, decks):
 
 # ---------- 3. Reduce the transcript to the game
 
-async def reduce(video, text, decks, model, env, home):
-    """Returns the game in SCHEMA's shape. Claude Code runs without any tool: it only reads and answers."""
+def question(video, text, decks):
     lists = "\n\n".join(f"Deck of {' + '.join(commander_names(d))} ({d['name']}):\n" + "; ".join(c["name"] for c in d["cards"]) for d in decks)
-    prompt = (f"{PROMPT}\n\n<title>{video['title']}</title>\n<description>{video['description']}</description>\n"
-              f"<decklists>{lists or 'none linked'}</decklists>\n<transcript>\n{text}\n</transcript>")
-    result, problem, resets = None, None, None
-    with tempfile.TemporaryDirectory() as empty:
-        options = ClaudeAgentOptions(
-            tools=[], strict_mcp_config=True, setting_sources=[], permission_mode="dontAsk", verbatim_prompts=True, model=model,
-            effort="medium", cwd=empty, output_format={"type": "json_schema", "schema": SCHEMA},
-            stderr=lambda line: log.warning("claude: %s", line),
-            env={**env, "CLAUDE_CONFIG_DIR": str(home), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_TOOL_SEARCH": "false", "CLAUDE_CODE_MAX_RETRIES": "3", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000"})
-        try:
-            async with asyncio.timeout(2400):
-                async for m in query(prompt=prompt, options=options):
-                    if isinstance(m, RateLimitEvent) and m.rate_limit_info.status == "rejected":
-                        problem, resets = limit_reached(m.rate_limit_info.resets_at), m.rate_limit_info.resets_at
-                    elif isinstance(m, AssistantMessage) and m.error:
-                        problem = problem or PROBLEMS.get(m.error)
-                    elif isinstance(m, ResultMessage):
-                        result = m
-        except TimeoutError as e:
-            raise Problem("Claude took more than 40 minutes") from e
-        except ClaudeSDKError as e:
-            if not problem:
-                raise Problem(f"Claude Code stopped with an error: {e}") from e
-    if problem and not (result and result.structured_output):
-        raise Blocked(problem, resets)
-    if not result or result.is_error or not result.structured_output:
-        raise Problem(f"Claude gave no usable answer: {(result and (result.result or result.subtype)) or 'no reply'}")
-    return result.structured_output
+    return (f"{PROMPT}\n\n<title>{video['title']}</title>\n<description>{video['description']}</description>\n"
+            f"<decklists>{lists or 'none linked'}</decklists>\n<transcript>\n{text}\n</transcript>")
 
 
 # ---------- 4. Verify
@@ -361,7 +319,7 @@ def verify(game, decks, min_plays=30, min_ok=0.9):
 
 
 def complete_changes(play, names, fixed, known):
-    """Tidies where the cards went, and adds the obvious move of a land or spell when Claude left it out."""
+    """Tidies where the cards went, and adds the obvious move of a land or spell when the model left it out."""
     rows = [c for c in play.get("changes") or [] if c["seat"] in names and c["from"] != c["to"] and c["count"] > 0]
     for c in rows:
         c["card"] = fixed.get(c["card"], c["card"])
@@ -397,10 +355,9 @@ def tags(video, game, by_seat):
 # ---------- 6. Settings
 
 DEFAULTS = {"channels": ["@TolarianCommunityCollege"], "limit": 5, "daily": False, "min_plays": 30, "min_ok": 90,
-            "model": None, "github_repo": "guillemgracia/commander-playtester", "github_branch": "main", "github_upload": True}
+            "github_repo": "guillemgracia/commander-playtester", "github_branch": "main", "github_upload": True}
 SECRETS = {"transcriptapi_key": "TRANSCRIPT_API_KEY", "supadata_key": "SUPADATA_API_KEY",
            "scrapecreators_key": "SCRAPECREATORS_API_KEY", "apify_key": "APIFY_TOKEN",
-           "claude_token": "CLAUDE_CODE_OAUTH_TOKEN", "anthropic_key": "ANTHROPIC_API_KEY",
            "github_token": "GITHUB_TOKEN"}      # the stack variable that counts when the settings hold none
 
 
@@ -410,7 +367,6 @@ class Config(BaseModel):
     daily: bool | None = None
     min_plays: int | None = Field(None, ge=1, le=500)
     min_ok: int | None = Field(None, ge=0, le=100)
-    model: str | None = None
     github_repo: str | None = Field(None, pattern=r"^[\w.-]+/[\w.-]+$")
     github_branch: str | None = Field(None, pattern=r"^[\w./-]+$")
     github_upload: bool | None = None
@@ -419,8 +375,6 @@ class Config(BaseModel):
     supadata_key: str | None = Field(None, max_length=500)
     scrapecreators_key: str | None = Field(None, max_length=500)
     apify_key: str | None = Field(None, max_length=500)
-    claude_token: str | None = Field(None, max_length=500)
-    anthropic_key: str | None = Field(None, max_length=500)
     github_token: str | None = Field(None, max_length=500)
 
 
@@ -438,8 +392,8 @@ class Upload(BaseModel):
 class Videos:
     """Statuses: waiting, working, verified, review (doubtful), skipped (not a game, or no transcript), failed, removed."""
 
-    def __init__(self, db, folder, agent, hour=5):
-        self.db, self.agent, self.hour = db, agent, hour
+    def __init__(self, db, folder, llm, hour=5):
+        self.db, self.llm, self.hour = db, llm, hour
         folder = Path(folder)
         self.matches, self.review, self.texts = folder / "matches", folder / "review", folder / "transcripts"
         for f in (self.matches, self.review, self.texts):
@@ -449,39 +403,29 @@ class Videos:
         self.resting = {}       # service -> (until, why)
         self.wake, self.lock = threading.Event(), threading.Lock()
         db.run("UPDATE videos SET status='waiting' WHERE status='working'")
-        self.apply_claude()
+        llm.on_change.append(self.resume)
 
     # ----- settings
 
     def config(self):
-        c = {**DEFAULTS, **self.db.get_setting("videos", {})}
-        return {**c, "model": c["model"] if c["model"] in MODELS else self.agent.model}
+        return {**DEFAULTS, **self.db.get_setting("videos", {})}
 
     def secret(self, name):
         return self.db.get_setting("secret:" + name) or self.stack[name]
 
     def public_config(self):
-        return {**self.config(), "models": MODELS, "services": [{"key": k + "_key", "label": x.label, "site": x.site, "free": x.free} for k, x in SERVICES.items()],
+        return {**self.config(), "services": [{"key": k + "_key", "label": x.label, "site": x.site, "free": x.free} for k, x in SERVICES.items()],
                 "secrets": {k: "settings" if self.db.get_setting("secret:" + k) else "stack" if self.stack[k] else None for k in SECRETS}}
 
     def configure(self, body):
         given = body.model_dump(exclude_none=True)
-        if given.get("model") and given["model"] not in MODELS:
-            raise dk.DeckError("The app does not offer that model")
         for name in SECRETS:
             if name in given:
                 self.db.set_setting("secret:" + name, given.pop(name).strip())
         if "channels" in given:
             given["channels"] = list(dict.fromkeys(c.strip() for c in given["channels"] if c.strip()))
         self.db.set_setting("videos", {**self.db.get_setting("videos", {}), **given})
-        self.apply_claude()
         self.resume()
-
-    def apply_claude(self):
-        """The deck chat and the videos share one Claude sign-in."""
-        for name in ("claude_token", "anthropic_key"):
-            os.environ[SECRETS[name]] = self.secret(name)
-        self.agent.env = credentials()
 
     # ----- transcript services
 
@@ -589,21 +533,21 @@ class Videos:
         if not video["manual"] and not looks_like_game(text):
             local.unlink()
             return "skipped", "Not a Commander game"
-        if not self.agent.env: raise Blocked("Reading the games needs your Claude account. Add it in the settings")
         if video["url"] and not video["description"] and self.has_service():      # the decklists are linked there
             try:
                 self.learn(video, self.ask("details", video["id"]))
             except Blocked as e:
                 log.warning("no description for %s: %s", video["id"], e)
         decks = linked_decks(video["description"])
-        game = asyncio.run(reduce(video, text, decks, c["model"], self.agent.env, self.agent.home))
+        answer = self.llm.ask("videos", question(video, text, decks), SCHEMA)
+        game = answer.data
         if not game["is_commander_game"]:
             local.unlink()
             return "skipped", "Not a Commander game" + (f": {game['why']}" if game["why"] else "")
         check, by_seat = verify(game, decks, c["min_plays"], c["min_ok"] / 100)
         record = {"id": ("youtube-" if video["url"] else "") + video["id"], "tags": tags(video, game, by_seat), "check": check,
                   "winner": game["winner"] or None, "turns": game["turns"], "eliminated": game["eliminated"],
-                  "made": f"{date.today()} with {c['model']}", "plays": game["plays"]}
+                  "made": f"{date.today()} with {answer.model}", "plays": game["plays"]}
         good = check["status"] == "verified"
         self.write((self.matches if good else self.review) / f"{video['id']}.json", record)
         return "verified" if good else "review", "; ".join(check["problems"])
