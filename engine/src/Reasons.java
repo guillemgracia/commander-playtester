@@ -487,7 +487,7 @@ public final class Reasons {
         Card next = Collections.min(rest, least ? by : by.reversed());
         String then = ", then " + next.getName() + " (" + score.applyAsInt(next) + ").";
         int own = score.applyAsInt(k.chosen);
-        if (own == score.applyAsInt(next)) { then = ", level with " + next.getName(); }
+        if (own == score.applyAsInt(next)) { then = ", level with " + next.getName() + "."; }
         return switch (k.how) {
             case "getBestRemovalTargetAI" -> name + " was the biggest threat" + of + " (" + own + " points)" + then;
             case "getBestLandToRemoveAI" -> name + " was the land most worth removing" + of + " (" + own + " points)" + then;
