@@ -261,6 +261,7 @@ final class SeatPlayer extends LobbyPlayerAi {
     private static final class Controller extends PlayerControllerAi {
         private final SeatPlayer seat;
         private int turn = -1, plays;
+        private AiPlayDecision verdict; // what Forge's AI last said about a play
         private final Map<String, Integer> usedThisTurn = new HashMap<>();
 
         Controller(Game game, Player p, SeatPlayer seat) {
@@ -453,6 +454,7 @@ final class SeatPlayer extends LobbyPlayerAi {
         private void tellMore(Map<String, Object> o, SpellAbility sa) {
             o.put("source", card(sa.getHostCard(), player));
             o.put("effects", effects(sa));
+            if (!sa.isLandAbility() && Boolean.FALSE.equals(o.get("forge_would_play")) && verdict != null) { o.put("forge_says", verdict.name()); }
             Integer used = usedThisTurn.get(useKey(sa));
             if (used != null) { o.put("used_this_turn", used); }
         }
@@ -498,7 +500,8 @@ final class SeatPlayer extends LobbyPlayerAi {
                 } else if (!sa.canPlay()) {
                     return null;
                 }
-                boolean advised = getAi().canPlaySa(sa) == AiPlayDecision.WillPlay;
+                verdict = getAi().canPlaySa(sa);
+                boolean advised = verdict == AiPlayDecision.WillPlay;
                 if (!advised && !aim) {
                     for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
                         if (s.usesTargeting()) { return null; }
