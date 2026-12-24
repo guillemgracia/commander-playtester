@@ -18,6 +18,7 @@ import forge.model.FModel;
 import forge.util.MyRandom;
 import java.io.*;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -54,6 +55,7 @@ public class PodRunner {
         GuiBase.setInterface(new GuiDesktop());
         FModel.initialize(null, null);
         AiProfileUtil.loadAllProfiles(a[2]);
+        addHints();
         if (a.length > 4) { writeCardNames(Paths.get(a[4])); }
         if (serve) { System.out.println("READY"); }
         BufferedReader in = serve ? new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))
@@ -105,6 +107,23 @@ public class PodRunner {
         LobbyPlayerAi p = records != null && opts == null ? new SeatPlayer(name, null, pod, records) : new LobbyPlayerAi(name, opts);
         p.setAiProfile(profile);
         return p;
+    }
+
+    /**
+     * What Forge's AI should wait for before it plays a card, for cards whose own script does not say. Forge's scripts
+     * use the same NeedsToPlay hint. Ringsight finds a card that shares a color with a legendary creature you control,
+     * and the Ring makes any creature legendary, so without a colored creature it finds nothing.
+     */
+    private static final Map<String, String> NEEDS_TO_PLAY = Map.of("Ringsight", "Creature.YouCtrl+nonColorless");
+
+    /** The hint goes on the card's definition, because Forge makes a card anew from it at every zone change. */
+    private static void addHints() throws ReflectiveOperationException {
+        Method add = Class.forName("forge.card.CardFace").getDeclaredMethod("addSVar", String.class, String.class);
+        add.setAccessible(true); // only Forge's own script reader is meant to call it
+        for (Map.Entry<String, String> hint : NEEDS_TO_PLAY.entrySet()) {
+            PaperCard c = FModel.getMagicDb().getCommonCards().getCard(hint.getKey());
+            if (c != null) { add.invoke(c.getRules().getMainPart(), "NeedsToPlay", hint.getValue()); }
+        }
     }
 
     static boolean play(String[] f, Path dest, int timeout) throws Exception {

@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import forge.card.CardStateName;
 import forge.game.*;
+import forge.game.ability.ApiType;
 import forge.game.card.*;
 import forge.game.combat.Combat;
 import forge.game.event.*;
@@ -39,6 +40,7 @@ public final class ReplayWriter {
     private int seat = -1;
     private List<String> focus = List.of();
     private PhaseType phase;                                        // where the step under way began
+    private boolean searches;                                       // it is a resolution that searches a library
     private boolean restoring, closed;
     String problem;
 
@@ -89,7 +91,15 @@ public final class ReplayWriter {
             String what = top.isSpell() ? card : card + "'s ability";
             expect("resolve", seats.indexOf(top.getActivatingPlayer()), what + (e.hasFizzled() ? " has no legal target left" : " resolves"),
                     List.of(String.valueOf(top.getSourceCard().getId())));
+            searches = !e.hasFizzled() && searchesLibrary(top);
         });
+    }
+
+    private static boolean searchesLibrary(SpellAbilityStackInstance s) {
+        for (SpellAbility part = s.getSpellAbility(); part != null; part = part.getSubAbility()) {
+            if (part.getApi() == ApiType.ChangeZone && "Library".equals(part.getParam("Origin"))) { return true; }
+        }
+        return false;
     }
 
     @Subscribe public void on(GameEventAttackersDeclared e) {
@@ -137,6 +147,7 @@ public final class ReplayWriter {
     private void expect(String kind, int seat, String text, List<String> focus) {
         if (this.kind != null) { flush(null, false); }
         this.kind = kind; this.seat = seat; this.text = text; this.focus = focus;
+        searches = false;
         this.phase = game.getPhaseHandler().getPhase();
     }
 
@@ -181,7 +192,7 @@ public final class ReplayWriter {
         if (game.getPhaseHandler().getPlayerTurn() != null) { f.put("active", seats.indexOf(game.getPhaseHandler().getPlayerTurn())); }
         if (seat >= 0) { f.put("seat", seat); }
         f.put("kind", kind);
-        f.put("text", text.isEmpty() ? moves(table, cards) : text);
+        f.put("text", words(kind, text, focus, table, cards));
         if (!focus.isEmpty()) { f.put("focus", focus); }
         Map<String, Object> fresh = new LinkedHashMap<>();
         for (Map.Entry<String, Map<String, Object>> c : cards.entrySet()) {
@@ -196,8 +207,20 @@ public final class ReplayWriter {
         players = people;
     }
 
+    /** A resolution also says which cards it moved, so that a tutor shows what it found, or that it found nothing. */
+    private String words(String kind, String text, List<String> focus, Map<String, List<Map<String, Object>>> table, Map<String, Map<String, Object>> cards) {
+        if (text.isEmpty()) { return moves(table, cards, focus); }
+        if (!kind.equals("resolve")) { return text; }
+        String moved = moves(table, cards, focus);
+        boolean nothing = searches;
+        for (int i = 0; i < seats.size() && nothing; i++) {
+            nothing = zones.getOrDefault(i + "/library", List.of()).size() == table.get(i + "/library").size();
+        }
+        return text + (nothing ? ", no card taken from the library" : "") + (moved.isEmpty() ? "" : ": " + moved);
+    }
+
     /** Words for a change that no single event explains, such as creatures dying together. */
-    private String moves(Map<String, List<Map<String, Object>>> table, Map<String, Map<String, Object>> cards) {
+    private String moves(Map<String, List<Map<String, Object>>> table, Map<String, Map<String, Object>> cards, List<String> except) {
         List<String> said = new ArrayList<>();
         for (ZoneType z : List.of(ZoneType.Graveyard, ZoneType.Exile, ZoneType.Hand, ZoneType.Battlefield, ZoneType.Command)) {
             List<String> came = new ArrayList<>();
@@ -206,7 +229,7 @@ public final class ReplayWriter {
                 Set<Object> before = new HashSet<>();
                 for (Map<String, Object> c : zones.getOrDefault(key, List.of())) { before.add(c.get("id")); }
                 for (Map<String, Object> c : table.get(key)) {
-                    if (!before.contains(c.get("id"))) { came.add(String.valueOf(cards.get(c.get("id")).get("name"))); }
+                    if (!before.contains(c.get("id")) && !except.contains(c.get("id"))) { came.add(String.valueOf(cards.get(c.get("id")).get("name"))); }
                 }
             }
             if (came.isEmpty()) { continue; }
