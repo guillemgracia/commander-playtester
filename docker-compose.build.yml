@@ -1,6 +1,9 @@
 # Builds the images on this machine: docker compose -f docker-compose.yml -f docker-compose.build.yml up --build
 services:
   web:
-    build: ./web
+    build:
+      context: ./web
+      additional_contexts:
+        dataset: ./dataset
   engine:
     build: ./engine

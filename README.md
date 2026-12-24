@@ -41,6 +41,14 @@ The chat runs on Claude Code inside the `web` container, limited to this app's o
 
 The token gives access to your plan: keep it in Portainer only. Your plan is for your own use, so do not share the app with other people while it runs on it. For that, use an API key.
 
+## Matches
+
+**Matches** in the left panel lists every finished game that can be watched: your playtests, the games from videos and 43 recorded [mage-bench](https://github.com/GregorStocks/mage-bench) games. The table plays one step per second by default. Drag to move, scroll or pinch to zoom, and select a pile to see its cards.
+
+- Playtests show everything. Those played before this version have no replay.
+- mage-bench games have no exile or library order, and a hand is only as recent as that player's last choice.
+- Games from videos show only the cards the video made clear.
+
 ## Notes
 
 - Archidekt only lists public decks. Add unlisted ones by link, and private ones as text.
