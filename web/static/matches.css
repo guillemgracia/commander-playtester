@@ -7,7 +7,7 @@
 .mplayers{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 18px}.mplayers>span{display:block}.mplayers b,.mplayers small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mplayers b{font-weight:600}.mplayers small{color:var(--dim);font-size:13px}.mplayers em{font-style:normal;font-size:13px;font-weight:600;color:var(--accent)}
 
-body.watching{display:block}body.watching #side,body.watching #chat{display:none}body.watching main{padding:0;max-width:none;height:100vh;height:100dvh}
+body.watching{display:block}body.watching main>*{max-width:none}body.watching #side,body.watching #chat{display:none}body.watching main{padding:0;max-width:none;height:100vh;height:100dvh}
 .mv{height:100%;display:grid;grid-template:auto minmax(0,1fr) auto auto/minmax(0,1fr) 270px;background:var(--bg)}
 .mv header{grid-column:1/-1;display:flex;gap:18px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line)}.mv header strong{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mv header a{color:var(--accent);font-weight:600;padding:8px 0}
 .stage{position:relative;overflow:hidden;background:#20302b;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}.stage:active{cursor:grabbing}.stage:focus-visible{outline-offset:-3px}
