@@ -18,6 +18,14 @@ def read(names):
     return {k: (os.environ.get(v) or "").strip() for k, v in names.items()}
 
 
+def number(name, default, low, high):
+    """A whole number from a variable, or the default when it is empty or can't be used."""
+    text = (os.environ.get(name) or "").strip()
+    if text.isdecimal() and low <= int(text) <= high: return int(text)
+    if text: log.warning("%s is not used: it must be a whole number from %s to %s", name, low, high)
+    return default
+
+
 def words(text):
     """The parts of a list that is separated by commas or lines."""
     return list(dict.fromkeys(w.strip() for w in text.replace("\n", ",").split(",") if w.strip()))

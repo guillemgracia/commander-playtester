@@ -5,6 +5,8 @@ Plays automated 4-player Commander games with your Archidekt decks, using Forge 
 - `web`: the app. Decks on the left, playtests and results on the right. SQLite data in the `data` volume.
 - `engine`: runs the Forge games. Only reachable from `web`.
 
+[STATUS.md](STATUS.md) says what works today, and [TODO.md](TODO.md) what may come later.
+
 ## Deploy with Portainer
 
 GitHub builds both images on every push to `main` and stores them in GitHub's registry (`ghcr.io`). The images are private, like this repository, so Portainer needs a token once.

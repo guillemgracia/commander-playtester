@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import decks as dk
+from . import decks as dk, stack
 from .agent import MODELS, Agent
 from .db import DB
 from .judge import Judge, routes as judge_routes
@@ -40,8 +40,8 @@ engine = Engine(os.environ.get("ENGINE_URL", "http://engine:8081"))
 DATA = Path(os.environ.get("DB_PATH", "/data/playtester.db")).parent
 matches = Matches(db, DATA, os.environ.get("GAME_LIBRARY") or Path(__file__).parents[2] / "dataset/games/mage-bench",
                   lambda names: db.save_cards(dk.lookup_cards(names)))
-runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S") or 900), matches)
-sync = Sync(db, int(os.environ.get("SYNC_HOUR") or 4), os.environ.get("ARCHIDEKT_USERS", ""))
+runner = Runner(db, engine, stack.number("GAME_TIMEOUT_S", 900, 10, 7200), matches)
+sync = Sync(db, stack.number("SYNC_HOUR", 4, 0, 23), os.environ.get("ARCHIDEKT_USERS", ""))
 library = Library(db, matches, engine, DATA / "matches.db")
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
 llm = LLM(db, agent)

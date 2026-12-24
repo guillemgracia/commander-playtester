@@ -102,3 +102,10 @@ def test_writing_together(tmp_path):
         1 / 0
     other.join()
     assert db.get_setting("a") is None and db.get_setting("b") == 2
+
+
+def test_numbers_from_the_stack(monkeypatch):
+    from app.stack import number
+    for text, wanted in (("6", 6), (" 0 ", 0), ("", 4), ("24", 4), ("-1", 4), ("four", 4)):
+        monkeypatch.setenv("SYNC_HOUR", text)
+        assert number("SYNC_HOUR", 4, 0, 23) == wanted

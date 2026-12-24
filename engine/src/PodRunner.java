@@ -34,7 +34,7 @@ import java.util.zip.GZIPOutputStream;
  * Finished pods are skipped, so a run can resume. cardNamesFile receives every card name Forge supports.
  *
  * Brains: heuristic (Forge's rule-based AI), mc (Flat Monte Carlo, Default profile), mc:<Profile>,
- *         sim (full simulation AI), hybrid (hybrid simulation AI), profile:<Profile> (rule-based, that profile),
+ *         profile:<Profile> (rule-based, that profile),
  *         remote:<url> (an outside program decides, see SeatPlayer).
  * Output per pod: <podId>.log.gz, one "TYPE<TAB>message" line per event, first line META.
  */
@@ -104,7 +104,6 @@ public class PodRunner {
     }
 
     static LobbyPlayer brain(String name, String brain, String pod, List<String> records) {
-        Set<AIOption> opts = null;
         String profile;
         if (brain.startsWith("remote:")) {
             SeatPlayer r = new SeatPlayer(name, brain.substring("remote:".length()), pod, records);
@@ -114,12 +113,9 @@ public class PodRunner {
         if (brain.equals("heuristic")) { profile = "Heuristic"; }
         else if (brain.equals("mc")) { profile = "Default"; }
         else if (brain.startsWith("mc:") || brain.startsWith("profile:")) { profile = brain.substring(brain.indexOf(':') + 1); }
-        else if (brain.equals("sim")) { profile = "Heuristic"; opts = EnumSet.of(AIOption.USE_FULL_SIMULATION); }
-        else if (brain.equals("hybrid")) { profile = "Heuristic"; opts = EnumSet.of(AIOption.USE_HYBRID_SIMULATION); }
         else { throw new IllegalArgumentException("Unknown brain " + brain); }
         if (!AiProfileUtil.getAvailableProfiles().contains(profile)) { throw new IllegalArgumentException("Unknown profile " + profile); }
-        // The simulation AIs replace the controller's decisions, so only the other brains can be recorded.
-        LobbyPlayerAi p = records != null && opts == null ? new SeatPlayer(name, null, pod, records) : new LobbyPlayerAi(name, opts);
+        LobbyPlayerAi p = records != null ? new SeatPlayer(name, null, pod, records) : new LobbyPlayerAi(name, null);
         p.setAiProfile(profile);
         return p;
     }
