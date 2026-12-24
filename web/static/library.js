@@ -5,7 +5,7 @@ PAGES['#/library'] = {draw: async () => {
   const r = await api('/library'), n = x => x.toLocaleString('en');
   if (page !== PAGES['#/library']) return;
   const fact = (k, v) => h('div', {}, h('dt', {}, k), h('dd', {}, v));
-  const sum = k => r.sources.reduce((a, s) => a + s[k], 0), judged = sum('judged'), usable = Object.values(r.splits).reduce((a, b) => a + b, 0);
+  const sum = k => r.sources.reduce((a, s) => a + s[k], 0), judged = Object.keys(r.scores).length > 0, usable = Object.values(r.splits).reduce((a, b) => a + b, 0);
   const cells = row => h('tr', {}, ...row.map(x => h('td', {}, x)));
   const size = r.bytes < 1e6 ? 'Under 1 MB' : n(Math.round(r.bytes / 1e6)) + ' MB';
   $('#main').replaceChildren(h('div', {class: 'set'}, h('h2', {}, 'Training data'),
@@ -16,8 +16,8 @@ PAGES['#/library'] = {draw: async () => {
       h('tbody', {}, ...r.sources.map(s => cells([SOURCE[s.source] || s.source, n(s.matches), n(s.recorded), n(s.steps), n(s.judged)]))))) : h('p', {class: 'dim'}, 'No matches yet.'),
     h('dl', {class: 'facts'},
       fact('Ready to train on', n(usable)), fact('Used to learn', n(r.splits.train || 0)), fact('Kept for checking', n(r.splits.validation || 0)), fact('Kept for the final test', n(r.splits.test || 0)),
-      fact('Deck versions', n(r.decks)), fact('Over the time limit', n(r.timed_out)), ...(judged ? SCORE.map((t, i) => fact('Judged: ' + t.toLowerCase(), n(r.scores[i] || 0))) : [])),
-    h('p', {class: 'dim small', style: 'margin-top:20px'}, 'Ready to train on leaves out games that were cut off, games played twice, games without their plays, and matches the judge calls invalid. Matches nobody judged are included.')));
+      fact('Deck versions', n(r.decks)), fact('Over the time limit', n(r.timed_out)), fact('Reviewed by you', n(r.reviewed)), fact('Your notes', n(r.notes)), ...(judged ? SCORE.map((t, i) => fact('Scored: ' + t.toLowerCase(), n(r.scores[i] || 0))) : [])),
+    h('p', {class: 'dim small', style: 'margin-top:20px'}, 'Ready to train on leaves out games that were cut off, games played twice, games without their plays, and matches scored as invalid. They stay in the file with their score, so you can also study what went wrong. Your own score goes before the judge\'s, and matches without a score are included.')));
 }};
 (() => {
   const mark = () => { const a = $('#library'); location.hash === '#/library' ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); };

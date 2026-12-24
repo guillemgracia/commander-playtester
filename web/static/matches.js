@@ -304,6 +304,7 @@ const Matches = (() => {
     const resize = new ResizeObserver(() => { if (stage.clientWidth !== wide) { wide = stage.clientWidth; follow ? followTo(states[at].frame) : whole(); } else apply(); });
     resize.observe(stage);
     draw(true); whole();
+    Review.mount(m, root, () => at, n => { run(false); seek(n); });
 
     // ----- pictures: the server looks up new names in the background
     (async () => {

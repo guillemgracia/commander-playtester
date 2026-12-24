@@ -97,6 +97,8 @@ CREATE TABLE seats(
   mulligans INTEGER,
   commander_turn INTEGER,
   final_life INTEGER,
+  ai_knows INTEGER,                -- percent of the deck that the AI is known to play well, when the game was set up
+  ai_weak TEXT,                    -- JSON list of the cards it plays badly
   ai_decisions INTEGER,            -- outside AIs only: decisions asked, and how many Forge had to make instead
   ai_fallbacks INTEGER,
   stats TEXT NOT NULL,             -- JSON with everything the source says about this seat
@@ -118,6 +120,26 @@ CREATE TABLE judgements(           -- no row: not judged yet
   created REAL NOT NULL,
   review TEXT NOT NULL             -- JSON
 );
+CREATE TABLE reviews(              -- what the person thinks of a match. It goes before the judge
+  match_id TEXT PRIMARY KEY,       -- no foreign key: a match that is read again must not take the person's words with it
+  score INTEGER NOT NULL,          -- same scale as the judge
+  created REAL NOT NULL
+);
+CREATE TABLE notes(                -- the person's notes, about one moment or about the whole match
+  id INTEGER PRIMARY KEY,
+  match_id TEXT NOT NULL,
+  kind TEXT NOT NULL,              -- bad | illegal | missed | good | other
+  text TEXT NOT NULL,
+  better TEXT NOT NULL,            -- what should have happened, in the person's words, or empty
+  seat INTEGER,                    -- who it is about
+  step INTEGER,                    -- frame of the replay; null for the whole match
+  turn INTEGER,
+  choice INTEGER,                  -- "n" of the recorded choice this moment shows, when it can be told
+  moment TEXT NOT NULL,            -- JSON of that frame: phase, kind, text, cards, and the AI's own reason
+  created REAL NOT NULL,
+  changed REAL NOT NULL
+);
+CREATE INDEX notes_match ON notes(match_id);
 CREATE TABLE cards(
   name TEXT PRIMARY KEY COLLATE NOCASE,
   front TEXT NOT NULL COLLATE NOCASE,      -- first face, which is how Forge names most two-faced cards
@@ -125,9 +147,10 @@ CREATE TABLE cards(
 );
 CREATE INDEX cards_front ON cards(front);
 CREATE VIEW training AS            -- one row per match worth training on
-  SELECT m.*, j.score AS judge_score, r.kind AS record_kind, r.steps, r.real_steps, r.mistakes
+  SELECT m.*, COALESCE(p.score, j.score) AS score, j.score AS judge_score, p.score AS person_score, r.kind AS record_kind, r.steps, r.real_steps, r.mistakes
   FROM matches m JOIN records r ON r.match_id=m.id LEFT JOIN judgements j ON j.match_id=m.id
-  WHERE m.finished=1 AND COALESCE(j.score,0)<2
+    LEFT JOIN reviews p ON p.match_id=m.id
+  WHERE m.finished=1 AND COALESCE(p.score, j.score, 0)<2
     AND NOT EXISTS(SELECT 1 FROM matches o JOIN records x ON x.match_id=o.id WHERE o.fingerprint=m.fingerprint AND o.rowid<m.rowid);
 """
 
@@ -303,6 +326,7 @@ class Library:
                           "commander": json.dumps([c["name"] for c in cards if c["commander"]], ensure_ascii=False),
                           "deck_url": f"https://archidekt.com/decks/{row['source_id']}" if row.get("source") == "archidekt" else None,
                           "bracket": bracket, "bracket_from": origin if bracket else "unknown", "tested": int(n == g["hero"]),
+                          "ai_knows": s.get("ai_knows"), "ai_weak": None if s.get("ai_weak") is None else json.dumps(s["ai_weak"], ensure_ascii=False),
                           **{k: r.get(v) for k, v in (("eliminated_turn", "eliminated_turn"), ("own_turns", "own_turns"), ("mulligans", "mulligans"),
                              ("commander_turn", "commander_cast_turn"), ("final_life", "final_life"), ("ai_decisions", "ai_decisions"),
                              ("ai_fallbacks", "ai_fallbacks"))},
@@ -490,7 +514,11 @@ class Library:
         return {"sources": sources, "error": self.error,
                 "decks": self.one("SELECT COUNT(*) n FROM decks")["n"], "cards": self.one("SELECT COUNT(*) n FROM cards")["n"],
                 "splits": {r["split"]: r["n"] for r in self.all("SELECT split, COUNT(*) n FROM training GROUP BY split")},
-                "scores": {r["score"]: r["n"] for r in self.all("SELECT score, COUNT(*) n FROM judgements GROUP BY score")},
+                "scores": {r["score"]: r["n"] for r in self.all(
+                    "SELECT COALESCE(p.score, j.score) score, COUNT(*) n FROM matches m LEFT JOIN reviews p ON p.match_id=m.id"
+                    " LEFT JOIN judgements j ON j.match_id=m.id WHERE COALESCE(p.score, j.score) IS NOT NULL GROUP BY 1")},
+                "reviewed": self.one("SELECT COUNT(*) n FROM matches WHERE id IN(SELECT match_id FROM reviews UNION SELECT match_id FROM notes)")["n"],
+                "notes": self.one("SELECT COUNT(*) n FROM notes")["n"],
                 "brackets": {r["bracket"]: r["n"] for r in self.all("SELECT bracket, COUNT(*) n FROM seats WHERE bracket IS NOT NULL GROUP BY bracket")},
                 "timed_out": self.one("SELECT COUNT(*) n FROM matches WHERE timed_out=1")["n"], "bytes": self.one("SELECT page_count*page_size n FROM pragma_page_count, pragma_page_size")["n"]}
 

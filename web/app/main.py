@@ -21,6 +21,7 @@ from .agent import MODELS, Agent
 from .db import DB
 from .matches import Matches
 from .library import Library, routes as library_routes
+from .reviews import Reviews, routes as review_routes
 from .runner import Engine, Runner
 from .stats import by_players, stand_ins, summarize
 from .sync import Sync
@@ -58,6 +59,7 @@ app = FastAPI(title="Commander playtester", lifespan=lifespan)
 app.include_router(video_routes(videos))
 app.add_middleware(GZipMiddleware, minimum_size=20_000)
 app.include_router(library_routes(library))
+app.include_router(review_routes(Reviews(library)))
 
 
 @app.middleware("http")
