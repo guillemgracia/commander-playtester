@@ -463,6 +463,13 @@ class Library:
         columns = [r["name"] for r in self.app.all("SELECT name FROM pragma_table_info('judgements')")]
         if not columns:
             return
+        if self.one("SELECT 1 FROM judgements WHERE model IS NULL OR model NOT LIKE 'rules %'"):       # an AI gave them, before the judge had rules
+            with self.lock:
+                self.con.executescript("""BEGIN;
+                    CREATE TABLE IF NOT EXISTS judgements_ai AS SELECT * FROM judgements WHERE 0;
+                    INSERT INTO judgements_ai SELECT * FROM judgements WHERE model IS NULL OR model NOT LIKE 'rules %';
+                    DELETE FROM judgements WHERE model IS NULL OR model NOT LIKE 'rules %';
+                    COMMIT;""")
         have = {r["match_id"]: r["created"] for r in self.all("SELECT match_id, created FROM judgements")}
         for m in self.app.all("SELECT * FROM judgements"):
             ours, since = m["match_id"], 0

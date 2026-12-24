@@ -92,8 +92,11 @@ def test_players_who_are_out_and_decks():
 
 
 def test_judges_by_itself(web, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(dk, "lookup_cards", lambda names: [info(n, type_line="Basic Land - Forest" if n == "Forest" else "Creature", cmc=1) for n in names])
-    video = json.loads(json.dumps(VIDEO))
+    monkeypatch.setattr(dk, "lookup_cards", lambda names: [info(n, type_line="Basic Land - Forest" if "Forest" in n else "Creature", cmc=1) for n in names])
+    text = json.dumps(VIDEO)
+    for name in ("Forest", "Boss", "Chief", "Zap"):         # names that no other test has given other facts
+        text = text.replace(f'"{name}"', f'"Judged {name}"')
+    video, clean = json.loads(text), text
     video["plays"].insert(1, video["plays"][0])
     path, url = main.matches.videos / "judged.json", "/api/matches/video:judged"
     path.write_text(json.dumps(video))
@@ -105,11 +108,12 @@ def test_judges_by_itself(web, monkeypatch):  # noqa: F811
         return {m["id"]: m["score"] for m in web.get("/api/matches?limit=100").json()["matches"]}
     judge.sweep()
     scores = listed()
-    assert scores["video:judged"] == 1 and {s for m, s in scores.items() if m.startswith("mage:")} == {0}
+    assert scores["video:judged"] == 1, web.get(url + "/judge").json()
+    assert {s for m, s in scores.items() if m.startswith("mage:")} == {0}
     v = web.get(url + "/judge").json()
     steps = [f for f in web.get(url).json()["replay"]["frames"] if f.get("play") == v["errors"][0]["play"]]
     assert v["score"] == 1 and v["errors"][0]["title"] == "Ana plays land number 2 this turn" and steps[0]["kind"] == "land"
-    path.write_text(json.dumps(VIDEO))          # read again
+    path.write_text(clean)          # read again
     os.utime(path, (time.time() + 5, time.time() + 5))
     assert listed()["video:judged"] is None
     assert web.get(url + "/judge").json()["score"] == 0
