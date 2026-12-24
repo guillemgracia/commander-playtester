@@ -24,7 +24,7 @@ def replay(dck):
         zones.update({f"{s}/command": ids[:1], f"{s}/hand": ids[1:4], f"{s}/library": ids[4:]})
     f = {"turn": 1, "phase": "MAIN1", "active": 0, "seat": 0, "focus": ["01"], "cards": {}, "zones": {}, "players": {}}
     frames = [{**f, "kind": "start", "text": "The game begins", "cards": cards, "zones": zones, "players": {str(s): {"life": 40} for s in range(4)}},
-              {**f, "kind": "cast", "text": "Seat1 casts it", "zones": {"0/hand": zones["0/hand"][1:], "stack": [{"id": "01"}]}},
+              {**f, "kind": "cast", "text": "Seat1 casts it", "why": {"text": "It beat Seat2's best card", "others": [{"name": "Waiting", "why": "5 points behind Seat1"}]}, "zones": {"0/hand": zones["0/hand"][1:], "stack": [{"id": "01"}]}},
               {**f, "kind": "resolve", "text": "It resolves", "zones": {"stack": [], "0/hand": zones["0/hand"][1:2], "0/battlefield": [{"id": "01", "tapped": True, "counters": {"charge": 2}}, {"id": "t1", "pt": "1/1", "attacking": 2}, {"id": "03", "attached_to": "t1"}]},
                "cards": {"t1": {"name": "Soldier", "type": "Creature - Soldier", "token": True}}},
               {**f, "kind": "move", "text": "Seat2 exiles a card", "zones": {"1/exile": zones["1/hand"][:1], "1/hand": zones["1/hand"][1:]}, "players": {"1": {"life": 31, "poison": 2, "commander_damage": {"Boss": 9}}}}]

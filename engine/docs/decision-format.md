@@ -43,7 +43,9 @@ Never store what the choosing seat could not see: opponents' hands become `hand_
               "graveyard": [], "command": []}]}
 ```
 
-Card ids only have to be unique within a game. Use full English Oracle names. A `play` option is `{"id", "card", "card_id", "kind", "text", "targets"}`, with `kind` one of `land`, `spell` or `ability`.
+Card ids only have to be unique within a game. Use full English Oracle names. A `play` option is `{"id", "card", "card_id", "kind", "text", "targets"}`, with `kind` one of `land`, `spell` or `ability`. Cards that are a commander carry `"commander": true`.
+
+An outside player's `play` options carry more (see "External AIs" in the engine's README), one option per possible target. Its line may add `scores`: what it gave each option. The score-based AI writes `{"<option id>": {"<rule>": points}}`, so its rules can later be corrected from results.
 
 ## Sources that cannot see everything
 

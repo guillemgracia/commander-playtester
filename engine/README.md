@@ -9,12 +9,17 @@ Plays 4-player Commander games headless with [Forge](https://github.com/Card-For
 | `src/engine.py` | HTTP service, game queue and worker pool; unfinished games restart after a reboot |
 | `src/make_pods.py`, `src/run_shard.sh` | Batch runs outside the container, used for the bake-off |
 | `src/ReplayWriter.java` | Writes a game down so it can be watched |
+| `src/Reasons.java` | Puts into words why Forge's AI made a play, attack or block |
+| `src/WeaveForge.java` | Build step that makes Forge's AI classes report their reasons |
 | `src/check_replay.py` | Plays a replay back and checks that it is consistent |
 | `src/check_records.py` | Checks recorded choices against `docs/decision-format.md` |
 | `src/smoke_test.py` | End-to-end check: `python3 src/smoke_test.py http://host:8081 <folder with .dck files>` |
 | `src/SeatPlayer.java` | Records a seat's choices, and lets a program outside Forge make them |
 | `src/example_player.py` | A small outside player to copy |
-| `ais.json` | Forge's own AIs that the engine can offer, with their labels |
+| `src/score_player.py`, `scores.txt`, `combos.txt` | The score-based AI, its points and the combos it knows, see below |
+| `src/get_combos.py` | Renews `combos.txt` |
+| `tests/` | Tests of the score-based AI: `python3 -m pytest engine/tests` |
+| `ais.json` | The AIs that come with the engine, with their labels |
 | `profiles/` | Forge's AI profiles, plus `Heuristic` (Default with the Monte Carlo layer off) |
 
 Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker, default `2500m`), `AIS` (which entries of `ais.json` to offer, the first is the default), `EXTERNAL_AIS` (see below), `DATA_DIR` (`/data`, mount a volume).
@@ -36,6 +41,17 @@ What a card does comes from Forge's card files, which we leave as they are. When
 
 `src/find_weak.py` looks through recorded games for cards the AI never casts or casts for nothing. Use it to find candidates for `Weak`.
 
+## The score-based AI
+
+`score` gives every legal play points and takes the highest; passing is 0. It answers every time Forge lets the seat act, so it also scores counterspells and other responses on opponents' turns. The points are in `scores.txt`, one rule per line with its meaning, and a play gets the sum of the rules that apply. A change takes effect with the next image, and a line that can't be read stops the build.
+
+It runs inside the engine, as an outside player on `127.0.0.1:9100`. What it does not do yet:
+
+- Forge decides its mulligans, attacks and blocks, and settles modes, payments, triggers, and targets of plays that take more or fewer than exactly one.
+- It looks at one play at a time, not at what opponents may do next.
+- Combos: it knows about 40,000 that win or lock the game, from `combos.txt` and the lists that come with Forge. `combos.txt` is a reduced copy of the list of [Commander Spellbook](https://commanderspellbook.com/); `python3 src/get_combos.py` renews it. The AI gives points for putting the pieces of its own deck's combos together, for breaking up a rival's, and for going round a complete one. It can't pick the targets of triggers, so a combo that depends on one, such as Kiki-Jiki with Zealous Conscripts, gets assembled but does not loop.
+- Where no rule fits, it follows Forge's yes or no (`forge_agrees`, `forge_objects`).
+
 ## Patches to Forge
 
 `patches/` holds the few changes we make to Forge's own code. The Docker build downloads the original file, checks it, applies the patch and compiles it. `GameCopier.patch` keeps the look-ahead AI working after the initiative changes hands or a player leaves the game; without it every simulated turn can fail for the rest of that game.
@@ -50,6 +66,15 @@ The service keeps every choice of every game in `/data/records/`, about 40 KB pe
 
 Each game is also written as a replay, one frame per visible step, in the format of [docs/replay-format.md](docs/replay-format.md). Replays show every hand and library, so never train on them. `REPLAYS=0` turns them off.
 
+### Why the AI did it
+
+Frames carry a `why`. No language model is involved: Forge's AI computes a verdict for every card, scores for targets, facts about each fight and, with look-ahead, a score per trial run, and then throws them away. `WeaveForge` runs when the image is built and writes copies of those classes that hand the values to `Reasons`, which picks from fixed sentences. The copies go before Forge's jar on the class path. Two rules keep it honest:
+
+- It only uses values from the decision itself. It never asks Forge again and never draws a random number, so a seeded game plays out the same with and without it.
+- Where Forge keeps no reason, the text says so.
+
+After a Forge update the build fails if a method it listens to is gone; fix the list in `WeaveForge.java`.
+
 ## External AIs
 
 Any program can play a seat, in any language. Run it where the engine can reach it and list it in `EXTERNAL_AIS`:
@@ -58,7 +83,12 @@ Any program can play a seat, in any language. Run it where the engine can reach 
 [{"id": "my-ai", "label": "My AI", "description": "What it does.", "url": "http://my-ai:9000/"}]
 ```
 
-The engine POSTs one JSON question per decision and waits up to 60 seconds. Every question has `decision`, `game`, `seat` and `state` (life, hand sizes, battlefields, graveyards, stack, and only this seat's own hand).
+The engine POSTs one JSON question per decision and waits up to 60 seconds. Every question has:
+
+- `decision`, `game`, `seat` and `state` (life, hand sizes, battlefields, graveyards, stack, and only this seat's own hand).
+- `cards`: facts by name about the cards this seat can see: `text`, `mana` (what it makes) and `does` (Forge's names for its effects, such as `Draw`).
+- `deck`: the names in this seat's own deck.
+- `stack_items`: the stack, top first, with `id`, `controller`, `kind`, `effects` and `targets`.
 
 | `decision` | Also sent | Answer |
 |---|---|---|
@@ -67,7 +97,9 @@ The engine POSTs one JSON question per decision and waits up to 60 seconds. Ever
 | `attack` | `attackers` with their `can_attack`, `defenders` | `{"attacks": {"<attacker id>": "<defender id>"}}` |
 | `block` | `attackers`, `blockers` with their `can_block` | `{"blocks": {"<blocker id>": "<attacker id>"}}` |
 
-Forge settles targets, modes, payments and triggers, and offers a play that needs targets only when it found some. If an answer is late, broken or illegal, Forge makes that decision. Each result reports `ai_decisions`, `ai_fallbacks` and `ai_problem` for the seat: with many fallbacks you are measuring Forge, not your AI.
+Each `play` option adds `source` (the card), `effects`, `used_this_turn` and `forge_would_play`. A play with exactly one target is offered once per legal `target`, so your AI picks it; `forge_would_play` marks the one Forge would aim at. `combo_step` marks the next step of a combo that Forge can repeat until it wins, with its targets already set. An answer to `play` may add `"why": "<your reason>"`, which the replay shows, and `scores` (any JSON), which is kept in the record.
+
+Answer `{"forge": true}` to leave a decision to Forge on purpose; it does not count as a fallback. Forge settles modes, payments, triggers and other targets, and offers plays with several targets only when it found some. If an answer is late, broken or illegal, Forge makes that decision. Each result reports `ai_decisions`, `ai_fallbacks` and `ai_problem` for the seat: with many fallbacks you are measuring Forge, not your AI.
 
 ## Replays and licence
 

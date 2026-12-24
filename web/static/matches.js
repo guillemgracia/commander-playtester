@@ -202,6 +202,9 @@ const Matches = (() => {
       slider.setAttribute('aria-valuetext', f.text);
       const phase = PHASE[f.phase] || (f.phase || '').replace(/_/g, ' ').toLowerCase();
       now.replaceChildren(h('span', {class: 'dim'}, [f.turn ? `Turn ${f.turn}` : 'Start', f.active !== null && f.active !== undefined && seats[f.active], phase].filter(Boolean).join(' · ')), h('strong', {}, f.text));
+      const why = reason(at);
+      whyLine.hidden = !why;
+      if (why) whyLine.replaceChildren(h('b', {}, 'Why? '), why.why.text);
       let star;
       for (let n = at; n >= 0 && n > at - 40 && !star; n--) star = (states[n].frame.focus || []).map(id => factsAt(states[n].zones.stack.find(e => e.id === String(id))?.source || id, n)).find(c => c?.name);
       const src = star && !star.token && image(uids[star.name]);
@@ -270,6 +273,29 @@ const Matches = (() => {
     }
     addEventListener('keydown', keys);
 
+    // ----- the AI's reason for a step; it stays up while that card or ability resolves
+    function reason(n) {
+      const f = states[n].frame;
+      if (f.why) return f;
+      if (f.kind !== 'resolve') return null;
+      for (let k = n - 1; k >= 0 && k > n - 60 && states[k].frame.turn === f.turn; k--) {
+        const g = states[k].frame;
+        if (g.kind !== 'cast' && g.kind !== 'ability') continue;
+        const from = (g.focus || []).map(id => states[k].zones.stack.find(e => e.id === String(id))?.source || String(id));
+        if (from.some(id => (f.focus || []).map(String).includes(id))) return g.why ? g : null;
+      }
+      return null;
+    }
+    function showWhy() {
+      const f = reason(at);
+      if (!f) return;
+      if (playing) run(false);
+      const {text, points = [], others = []} = f.why;
+      dialog('', h('h3', {tabindex: -1, autofocus: true, class: 'whyhead'}, f.text), h('p', {}, text), points.length > 0 && h('ul', {class: 'whys'}, ...points.map(p => h('li', {}, p))),
+        others.length > 0 && h('h4', {}, 'What it did not do'), others.length > 0 && h('dl', {class: 'whys'}, ...others.map(o => h('div', {}, h('dt', {}, o.name), h('dd', {}, o.why)))),
+        h('p', {class: 'dim small'}, 'These are the values the AI worked with when it decided, put into words by fixed rules. Points only compare options within one decision.'), cancel('Close'));
+    }
+
     // ----- lists behind the piles
     function showZone(i, z) {
       if (moved) return;
@@ -283,7 +309,7 @@ const Matches = (() => {
 
     // ----- controls
     const slider = h('input', {type: 'range', min: 0, max: last, value: 0, 'aria-label': 'Position in the match', oninput: e => seek(+e.target.value)});
-    const play = h('button', {class: 'play', onclick: () => run(!playing)}, 'Play'), now = h('div', {class: 'now', role: 'status'}), big = h('img', {class: 'bigcard', hidden: true, alt: ''});
+    const play = h('button', {class: 'play', onclick: () => run(!playing)}, 'Play'), now = h('div', {class: 'now', role: 'status'}), whyLine = h('button', {class: 'why', hidden: true, title: 'Show the full reason', onclick: showWhy}), big = h('img', {class: 'bigcard', hidden: true, alt: ''});
     big.onerror = () => { big.hidden = true; };
     const pace = h('select', {'aria-label': 'Speed', onchange: e => { speed = localStorage.speed = +e.target.value; tick(); }}, ...SPEEDS.map(x => h('option', {value: x, selected: x === speed}, `${x}× speed`)));
     const tick2 = (label, on, fn) => { const box = h('input', {type: 'checkbox', checked: on, onchange: e => fn(e.target.checked)}); return [h('label', {class: 'check'}, box, label), box]; };
@@ -297,7 +323,7 @@ const Matches = (() => {
       stage, h('aside', {}, big, log, verdict.panel),
       h('div', {class: 'zooms'}, h('button', {onclick: () => { setFollow(false); whole(true); }}, 'Whole table'), ...seats.map((n, i) => h('button', {title: n, onclick: () => { setFollow(false); seat(i); }}, n)),
         h('button', {'aria-label': 'Zoom out', onclick: () => { setFollow(false); zoom(1 / 1.4, undefined, undefined, true); }}, '−'), h('button', {'aria-label': 'Zoom in', onclick: () => { setFollow(false); zoom(1.4, undefined, undefined, true); }}, '+')),
-      h('div', {class: 'controls'}, now, slider, h('div', {class: 'row'}, h('button', {class: 'quiet', 'aria-label': 'One step back', onclick: () => seek(at - 1)}, 'Back'), play,
+      h('div', {class: 'controls'}, now, r.frames.some(f => f.why) && h('div', {class: 'whybox'}, whyLine), slider, h('div', {class: 'row'}, h('button', {class: 'quiet', 'aria-label': 'One step back', onclick: () => seek(at - 1)}, 'Back'), play,
         h('button', {class: 'quiet', 'aria-label': 'One step forward', onclick: () => seek(at + 1)}, 'Next'), pace, hideRow, followRow,
         root0().requestFullscreen && h('button', {class: 'quiet', onclick: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()}, 'Full screen'))));
     function root0() { return document.documentElement; }

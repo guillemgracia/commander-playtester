@@ -26,7 +26,7 @@ To update, open the stack and choose **Pull and redeploy** with **Re-pull image*
 | `ANTHROPIC_API_KEY` | empty | Turns on the deck chat with an [API key](https://platform.claude.com/settings/keys) instead; use is billed to it |
 | `AGENT_MODEL` | `claude-sonnet-5-6` | Claude model the chat starts with. The chat has its own picker |
 | `WORKERS` | `2` | Games at the same time, about 3 GB of RAM each |
-| `AIS` | `heuristic,mc` | Forge's computer players on offer, the first is the default. `mc` looks ahead and is slower |
+| `AIS` | `heuristic,mc,score` | Computer players on offer, the first is the default. `mc` looks ahead and is slower; `score` follows [engine/scores.txt](engine/scores.txt) |
 | `EXTERNAL_AIS` | empty | Your own players, see [engine/README.md](engine/README.md#external-ais) |
 | `TZ` | `Europe/Madrid` | Time zone of the daily sync, at 04:00 |
 

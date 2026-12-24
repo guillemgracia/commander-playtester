@@ -26,7 +26,16 @@ What the web app's table view plays back. One gzipped JSON Lines file per game: 
 - A zone entry is `{"id"}` plus, only when true or present: `tapped`, `sick`, `pt` ("3/4"), `damage`, `counters` ({"+1/+1": 2}), `attached_to` (a card id), `attacking` (a seat index), `blocking` (a card id), `face_down`. Stack entries may add `text` and `targets`; an ability on the stack uses the id `a<n>` and `source` (a card id).
 - `cards` introduces a card the first time its id appears, or when its name changes: `name`, `type`, `token` (true for tokens), `copy` (true for copies).
 - `players` fields: `life`, `poison`, `commander_damage` ({"<card name>": 6}), `lost`, and `hand_size` / `library_size` only when the cards themselves are unknown.
-- `kind`: `start`, `turn`, `draw`, `land`, `cast`, `ability`, `resolve`, `attack`, `block`, `damage`, `move`, `end` or `other`. `seat` is who acted.
+- `kind`: `start`, `turn`, `draw`, `land`, `cast`, `ability`, `resolve`, `attack`, `block`, `damage`, `move`, `pass`, `end` or `other`. `seat` is who acted. A `pass` closes a main phase or a turn in which the AI turned down plays or an attack; nothing on the table changes.
+- `why`: why the AI did it, only where the AI's own numbers say so:
+
+```json
+{"text": "Arcane Signet was the biggest threat of 6 targets (173 points), then Sol Ring (143).",
+ "points": ["First play in the AI's ranking to pass its checks; 2 ranked above it were turned down."],
+ "others": [{"name": "Vindicate", "why": "it saw no target worth it"}]}
+```
+
+  `text` is one or two sentences, `points` adds detail and `others` lists what it did not do. The last two may be missing. Seat names in it are the ones of the header.
 - The `text` of a `resolve` frame ends with the cards it moved ("Diabolic Tutor resolves: Sol Ring to hand"), or says that a library search took no card.
 
 ## One step, one card
