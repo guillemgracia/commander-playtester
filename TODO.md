@@ -14,6 +14,7 @@ Ideas we talked about that are not the focus now. Nothing here has been started 
 - More thinking time for Forge look-ahead. On hold for the first version, and its effect was never measured.
 - Score-based AI: its own attacks, blocks and mulligans.
 - Score-based AI: choosing the targets of triggers. Without it, combos like Kiki-Jiki with Zealous Conscripts are assembled but don't loop.
+- Score-based AI: test the size of single points, one at a time. So far only clear mistakes were corrected. Holding creatures until after combat was tried and did not help (11 wins in 26 games), so it was left out.
 - Score-based AI: using endless mana. Combos that only give mana are left out until then.
 - Score-based AI: knowing how the opponents' decks usually play (the metagame).
 - Measure the AIs against each other over a few hundred games. One comparison takes hours, so it has to run on the PC.

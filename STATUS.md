@@ -52,7 +52,7 @@ Each push to `main` runs the tests and then publishes both images.
 ## Known limits
 
 - **AI strength.** Forge plays combo and control poorly, so compare your decks with each other instead of reading win rates as absolute.
-- **Score-based AI.** Forge still decides its attacks, blocks, mulligans and the targets of triggers. It has played too few games to say whether it beats Forge standard.
+- **Score-based AI.** Forge still decides its attacks, blocks, mulligans and the targets of triggers. The points were corrected on 2026-12-24 after a look through recorded games. In a first test on random precons, two score-based against two Forge standard players per game, it won 14 of 18 finished games. That is a good sign from a small sample, and no proof for your decks.
 - **AI %.** 100% means no card is known to cause trouble. The list of such cards is not complete.
 - **Bracket 5.** No random opponents: no cEDH average deck is fully playable by the AI.
 - **Judge.** Forge only allows legal plays, so playtests always score 0: that means legal, not well played. In video games it cannot check targets, colors of mana, triggers or blocks.

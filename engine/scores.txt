@@ -11,9 +11,11 @@ land_new_color       |   15 | ...for each color it makes that my other lands and
 land_tapped          |  -10 | ...when it enters tapped
 land_bounces_itself  | -300 | ...when it sends a land back to my hand and I have no other land for that
 ramp                 |  100 | Play something that makes mana or fetches a land
-ramp_late            |  -15 | ...for each mana source I have above 5, because more mana matters less by then
+ramp_late            |  -15 | ...for each mana source I have above 5, because more mana matters less by then (at most what ramp gives)
 draw                 |   60 | Draw cards
 draw_empty_hand      |   30 | ...when I have 2 cards or fewer in hand
+draw_everyone        |  -50 | ...when every player draws
+make_tokens          |   40 | A spell or ability that makes tokens for me
 creature             |   40 | Cast a creature
 creature_power       |    5 | ...for each point of power
 other_permanent      |   40 | Cast an artifact, enchantment or planeswalker
@@ -61,6 +63,8 @@ damage_wins          |  500 | It takes their last life
 keep_answer          |  -50 | A removal spell or counterspell is worth keeping for a better target
 keep_mana            |  -30 | It leaves too little mana for the counterspell in my hand
 too_early            | -150 | My own turn hasn't reached the main phase, and no opponent did anything to respond to
+pay_creature         |  -70 | It costs me another creature
+pay_mana_source      |  -80 | It costs me something that makes mana, unless it fetches a land
 used_again           |  -60 | For each time I already used this ability this turn
 hits_me              | -500 | It would hurt me or something of mine
 does_nothing         | -300 | The target survives it
@@ -68,6 +72,8 @@ does_nothing         | -300 | The target survives it
 # ---- Forge's opinion
 forge_agrees         |   20 | Forge's rule-based AI would make this play too
 forge_objects        | -150 | Forge's AI would not. It often knows of a reason that has no rule here yet
+forge_waits          | -300 | Forge would do it later this turn, such as after combat. Waiting costs nothing and shows opponents less
+forge_warns          | -400 | Forge says it does harm: a second copy of my legend, a creature that dies at once, an effect that hits me
 forge_other_target   |  -20 | For removal and counterspells, where the rules above judge the target: Forge would not do this
 
 # ---- Single cards, for what the rules get wrong: card <name> | points | why

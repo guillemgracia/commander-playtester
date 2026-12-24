@@ -10,13 +10,17 @@ PORT = 9100   # as in ais.json; only reachable inside the container
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILE = os.path.join(HOME, "scores.txt")
 LISTS = os.path.join(os.environ.get("FORGE_HOME", "/opt/forge"), "res", "lists")   # Forge's own combo lists
-RULES = """land land_new_color land_tapped land_bounces_itself ramp ramp_late draw draw_empty_hand creature creature_power other_permanent
+RULES = """land land_new_color land_tapped land_bounces_itself ramp ramp_late draw draw_empty_hand draw_everyone make_tokens creature creature_power other_permanent
 commander fits_plan mana_spent target_makes_mana target_land target_commander target_draws target_mana_value target_power
 target_leader target_in_combo only_bounced wipe_theirs wipe_mine counter_mana_value counter_aimed_at_me counter_board_wipe
 counter_commander counter_makes_mana counter_draws counter_combo counter_can_pay damage_player damage_wins keep_answer keep_mana
-too_early used_again hits_me does_nothing combo_finishes combo_in_hand combo_one_away
-combo_hold combo_go combo_step forge_agrees forge_objects forge_other_target""".split()
+too_early pay_creature pay_mana_source used_again hits_me does_nothing combo_finishes combo_in_hand combo_one_away
+combo_hold combo_go combo_step forge_agrees forge_objects forge_waits forge_warns
+forge_other_target""".split()
+WAITS = {"WaitForCombat", "WaitForMain2", "WaitForEndOfTurn", "AnotherTime"}
+WARNS = {"WouldDestroyLegend", "WouldDestroyWorldEnchantment", "WouldBecomeZeroToughnessCreature", "IncreasesLifeInDanger", "BadEtbEffects"}
 WIPES = ("DestroyAll", "DamageAll", "ChangeZoneAll", "SacrificeAll")
+LANDS = re.compile(r"Land|Plains|Island|Swamp|Mountain|Forest")
 FETCHES_LAND = re.compile(r"search your library for [^.]*\b(land|plains|island|swamp|mountain|forest)\b", re.I)
 # What a commander's text asks for, and how to recognise a card that delivers it.
 THEMES = [(re.compile(asks, re.I), re.compile(gives, re.I)) for asks, gives in (
@@ -284,17 +288,22 @@ def score(t, o, points, cards):
         add("keep_answer", spell)
         add("forge_agrees" if forge else "forge_other_target")
     else:
-        add("forge_agrees" if forge else "forge_objects")
+        says = o.get("forge_says")
+        add("forge_agrees" if forge else "forge_waits" if says in WAITS and t.state["phase"] == "MAIN1"
+            else "forge_warns" if says in WARNS else "forge_objects")
         effects = o.get("effects", ())
         permanent = spell and not re.search(r"Instant|Sorcery", kind)
         if permanent and fact.get("mana") or any(
-                e["type"] == "ChangeZone" and "Library" in e.get("from", "") and e.get("to") == "Battlefield" and "Land" in e.get("affects", "")
+                e["type"] == "ChangeZone" and "Library" in e.get("from", "") and e.get("to") == "Battlefield" and LANDS.search(e.get("affects", ""))
                 for e in effects) or permanent and FETCHES_LAND.search(fact.get("text", "")):
             add("ramp")
-            add("ramp_late", max(0, len(t.sources) - 5))
+            if len(t.sources) > 5 and points["ramp_late"]:
+                got["ramp_late"] = max((len(t.sources) - 5) * points["ramp_late"], -points["ramp"])
         if any(e["type"] == "Draw" and "Opponent" not in e.get("who", "") for e in effects) or permanent and "Draw" in fact.get("does", ()):
             add("draw")
             add("draw_empty_hand", len(t.state["hand"]) <= 2)
+            add("draw_everyone", not permanent and bool(re.search(r"each player draws", o.get("text", ""), re.I)))
+        add("make_tokens", not permanent and any(e["type"] == "Token" and "Opponent" not in e.get("who", "") for e in effects))
         if permanent:
             add("creature" if "Creature" in kind else "other_permanent")
             add("creature_power", max(0, card.get("power", 0)))
@@ -310,6 +319,13 @@ def score(t, o, points, cards):
         free = sum(not c.get("tapped") for c in t.sources)
         held = [mana_value(c.get("cost")) for c in t.state["hand"] if c["id"] != o["card_id"] and "Counter" in t.fact(c).get("does", ())]
         add("keep_mana", any(free - cost < h <= free for h in held))
+    if not spell:   # what stands before the colon is the price
+        price = re.search(r"sacrifice (.+?)(,|$)", o.get("text", "").split(": ")[0], re.I)
+        if price:
+            itself = price[1].startswith(("this", card["name"]))
+            add("pay_creature", not itself and bool(re.search(r"creature|goblin|token|permanent", price[1], re.I)))
+            add("pay_mana_source", itself and "Land" not in kind and bool(fact.get("mana")) and "ramp" not in got)
+        add("keep_answer", answer and bool(price))
     running = not spell and not answer and mine and not t.stack and t.state["phase"] in ("MAIN1", "MAIN2") \
         and o["card"] in t.names[t.me] and t.completes_combo(card, t.me) \
         and (o.get("target") or {}).get("name") != t.me

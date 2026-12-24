@@ -147,3 +147,29 @@ def test_goes_round_a_complete_combo_one_step_at_a_time(known):
     first = {**BOND, "id": "stack:1", "controller": "Seat1", "kind": "ability", "effects": [], "targets": []}
     assert choose([drain], mine=[BOND, BLOOD], stack=[first])["choice"] == 0
     assert choose([drain], mine=[BOND])["choice"] == 0
+
+
+def test_a_price_in_creatures_or_mana_counts():
+    ping = {"type": "DealDamage", "damage": "1"}
+    token = card(80, "Soldier", "Token Creature - Soldier", power=1, toughness=1)
+    o = play(1, "Goblin Bombardment", ping, kind="ability", target=on(token), text="Sacrifice a creature: Goblin Bombardment deals 1 damage to any target.")
+    assert choose([o], theirs=[token])["choice"] == 0
+    stone = card(81, "Mind Stone", "Artifact", "{2}")
+    o = play(1, "Mind Stone", {"type": "Draw"}, kind="ability", forge=True, source=stone, text="{1}, {T}, Sacrifice Mind Stone: Draw a card.")
+    q = question([o], hand=[BEAR, BEAR, BEAR], mine=[stone])
+    q["cards"] = {**FACTS, "Mind Stone": {"text": "", "mana": "C"}}
+    assert sp.decide(q, POINTS, CARDS)["choice"] == 0
+
+
+def test_fetching_a_land_is_ramp_and_never_costs_more_than_it_gives():
+    fetch = {"type": "ChangeZone", "from": "Library", "to": "Battlefield", "affects": "Forest,Plains"}
+    lands = [card(100 + i, "Island", "Basic Land - Island") for i in range(28)]
+    o = play(1, "Fabled Passage", fetch, kind="ability", forge=True, text="{T}, Sacrifice Fabled Passage: Search your library for a basic land card")
+    assert "ramp +100" in choose([o])["why"]
+    assert choose([o], mine=lands)["choice"] == 1
+
+
+def test_heeds_what_forge_says():
+    legend = card(1, "Hero", "Legendary Creature - Human", "{2}{W}", power=9, commander=True)
+    o = play(1, "Hero", {"type": "PermanentCreature"}, source=legend, forge_says="WouldDestroyLegend")
+    assert choose([o])["choice"] == 0
