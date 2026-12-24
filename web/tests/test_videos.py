@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 
-from app import decks as dk, videos as v
+from app import decks as dk, llm, videos as v
 from tests.test_app import claude, main, web  # noqa: F401
 
 DECKS = {"Omnath, Locus of Creation": ["Misty Rainforest", "Forest", "Arbor Elf", "Island", "Harabaz Druid"],
@@ -84,11 +84,12 @@ GAME_TALK = "I untap, play a land and attack you with the creature. " * 400
 @pytest.fixture
 def vids(web, monkeypatch):
     main.db.run("DELETE FROM videos")
-    main.db.run("DELETE FROM settings WHERE key LIKE 'secret:%' OR key LIKE 'videos%'")
+    main.db.run("DELETE FROM settings WHERE key LIKE 'secret:%' OR key LIKE 'llm%' OR key LIKE 'videos%'")
     for f in [*main.videos.matches.iterdir(), *main.videos.review.iterdir(), *main.videos.texts.iterdir()]: f.unlink()
     monkeypatch.setattr(main.videos, "step", lambda: False)      # the tests drive the queue themselves
     for name in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"): monkeypatch.setenv(name, "")
-    monkeypatch.setattr(main.videos, "stack", {**dict.fromkeys(v.SECRETS, ""), "anthropic_key": "k"})
+    monkeypatch.setattr(main.videos, "stack", dict.fromkeys(v.SECRETS, ""))
+    monkeypatch.setattr(main.llm, "stack", {**dict.fromkeys(llm.SECRETS, ""), "anthropic_key": "k"})
     monkeypatch.setattr(main.agent, "env", {"ANTHROPIC_API_KEY": "k"})
     monkeypatch.setattr(v, "linked_decks", lambda text: all_decks())
     main.videos.resume()
@@ -100,8 +101,7 @@ def step(vids):
 
 
 def answer(monkeypatch, game):
-    async def reduce(*_): return game
-    monkeypatch.setattr(v, "reduce", reduce)
+    monkeypatch.setattr(main.llm, "ask", lambda *_: llm.Answer(game, "test"))
 
 
 def upload(web, **kw):
@@ -152,11 +152,10 @@ def test_word_and_subtitle_files():
     with pytest.raises(dk.DeckError): v.Videos.upload(None, v.Upload(file=base64.b64encode(b"short").decode(), filename="a.txt"))
 
 
-def test_secrets_are_never_sent_back(web, vids, monkeypatch):
-    r = web.put("/api/videos/config", json={"claude_token": "s3cret", "github_token": "s3cret", "limit": 2, "channels": ["@a", " ", "@a"]})
-    assert "s3cret" not in r.text and r.json()["secrets"]["claude_token"] == "settings" and r.json()["channels"] == ["@a"]
-    assert main.agent.env["CLAUDE_CODE_OAUTH_TOKEN"] == "s3cret"
-    assert web.put("/api/videos/config", json={"claude_token": ""}).json()["secrets"]["claude_token"] is None
+def test_secrets_are_never_sent_back(web, vids):
+    r = web.put("/api/videos/config", json={"github_token": "s3cret", "limit": 2, "channels": ["@a", " ", "@a"]})
+    assert "s3cret" not in r.text and r.json()["secrets"]["github_token"] == "settings" and r.json()["channels"] == ["@a"]
+    assert web.put("/api/videos/config", json={"github_token": ""}).json()["secrets"]["github_token"] is None
     assert web.put("/api/videos/config", json={"github_repo": "a/b/../c"}).status_code == 422
 
 

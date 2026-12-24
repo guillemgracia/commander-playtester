@@ -19,7 +19,11 @@ from pydantic import BaseModel, Field
 from . import decks as dk
 from .agent import MODELS, Agent
 from .db import DB
+from .judge import Judge, routes as judge_routes
+from .llm import LLM, routes as llm_routes
 from .matches import Matches
+from .library import Library, routes as library_routes
+from .reviews import Reviews, routes as review_routes
 from .runner import Engine, Runner
 from .stats import by_players, stand_ins, summarize
 from .sync import Sync
@@ -37,8 +41,11 @@ matches = Matches(db, DATA, os.environ.get("GAME_LIBRARY") or Path(__file__).par
                   lambda names: db.save_cards(dk.lookup_cards(names)))
 runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S", "900")), matches)
 sync = Sync(db, int(os.environ.get("SYNC_HOUR", "4")))
+library = Library(db, matches, engine, DATA / "matches.db")
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
-videos = Videos(db, DATA, agent)
+llm = LLM(db, agent)
+videos = Videos(db, DATA, llm)
+match_judge = Judge(db, matches, llm)
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 
@@ -48,12 +55,17 @@ async def lifespan(_):
     runner.start()
     sync.start()
     videos.start()
+    library.start()
     yield
 
 
 app = FastAPI(title="Commander playtester", lifespan=lifespan)
 app.include_router(video_routes(videos))
+app.include_router(llm_routes(llm))
+app.include_router(judge_routes(match_judge))
 app.add_middleware(GZipMiddleware, minimum_size=20_000)
+app.include_router(library_routes(library))
+app.include_router(review_routes(Reviews(library)))
 
 
 @app.middleware("http")
@@ -95,7 +107,9 @@ def public_deck(d):
     commanders = [c for c in cards if c["commander"]]
     identity = {x for c in commanders for x in c["colors"]}
     s = summarize(games_of(d["id"], d["snapshot"]))
-    return {**{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket", "my_bracket")},
+    skill = runner.ability(d["name"], d["snapshot"])
+    return {"ai": skill,       # how much of the deck the playtest AI can play
+            **{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket", "my_bracket")},
             "commanders": [c["name"] for c in commanders],
             "colors": [x for x in "WUBRG" if x in identity],
             "theorycrafted": bool(d["theorycrafted"]),
@@ -280,14 +294,14 @@ def get_deck(deck_id: int):
                              **{k: s[k] for k in ("games", "wins", "win_rate", "interval")}})
     played = games_of(deck_id, d["snapshot"])
     cards = db.cards(d["snapshot"])
-    weak = runner.weak(d["name"], d["snapshot"])
+    skill = runner.ability(d["name"], d["snapshot"]) or {"weak": [], "lacks": []}
     for c in cards:
-        c["weak"] = c["name"] in (weak or ())
+        c["weak"], c["lacks"] = c["name"] in skill["weak"], c["name"] in skill["lacks"]
         c.update({k: v for k, v in (db.card(c["name"]) or {}).items() if k in dk.IN_DECK and c.get(k) in (None, "", "Other")})
         c["owned"] = db.owned(c["name"])
     if any(not c.get("uid") for c in cards):
         learn_cards([c["name"] for c in cards if not c.get("uid")])
-    return {**public_deck(d), "cards": cards, "weak": None if weak is None else len(weak), "suggestions": suggestions(deck_id, cards), "versions": versions,
+    return {**public_deck(d), "cards": cards, "suggestions": suggestions(deck_id, cards), "versions": versions,
             "stats": {**summarize(played), "by_players": by_players(played), "stand_ins": stand_ins(played)},
             "runs": [public_run(r) for r in db.all("SELECT * FROM runs WHERE deck_id=? ORDER BY id DESC", deck_id)]}
 

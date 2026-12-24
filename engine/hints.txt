@@ -3,6 +3,8 @@
 #
 # Settings:
 #   Play | yes            Forge marks some cards as ones its AI plays badly, and then never casts them. This removes the mark.
+#   Weak | yes            The opposite: the AI plays this card badly though Forge doesn't mark it. The app then counts it as one
+#                         the AI doesn't know. It doesn't change how the AI plays.
 #   NeedsToPlay | cards   Cast it only when such a card is on the battlefield, in Forge's words: Creature.YouCtrl, Artifact.OppCtrl, ...
 #   NeedsToCount | what   Cast it only when a count is high enough, such as:  Count$Valid Creature.OppCtrl GE4
 #
@@ -66,3 +68,24 @@ Divine Reckoning | Play | yes
 Divine Reckoning | NeedsToCount | Count$Valid Creature.OppCtrl GE6
 Single Combat | Play | yes
 Single Combat | NeedsToCount | Count$Valid Creature.OppCtrl GE6
+
+# --- Found by playing the 20 full decks with Forge look-ahead (src/find_weak.py), 2026-12-24.
+
+# It returns enchantments from your graveyard, so there has to be one.
+Rofellos's Gift | NeedsToCount | Count$ValidGraveyard Enchantment.YouOwn GE1
+# It turns Zombies you sacrifice into new ones.
+Empty the Laboratory | NeedsToPlay | Zombie.YouCtrl
+
+# The AI had these in hand with the mana for them in dozens of turns, and never cast them.
+Curious Colossus | Weak | yes
+Cyberdrive Awakener | Weak | yes
+Day of the Moon | Weak | yes
+Nadaar, Selfless Paladin | Weak | yes
+Song of Freyalise | Weak | yes
+Talion, the Kindly Lord | Weak | yes
+The Master, Formed Anew | Weak | yes
+The Phasing of Zhalfir | Weak | yes
+# Cast once in 144 turns.
+Spellstutter Sprite | Weak | yes
+# Cast seven times, always without effect.
+Extract Brain | Weak | yes
