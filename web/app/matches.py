@@ -8,7 +8,6 @@ import json
 import logging
 import os
 import re
-import threading
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -16,7 +15,6 @@ from pathlib import Path
 log = logging.getLogger("matches")
 
 ZONES = ("hand", "library", "battlefield", "graveyard", "exile", "command")
-SOURCES = {"forge": "Forge playtest", "video": "Video", "mage": "mage-bench"}
 MAX_REPLAY = 64 << 20
 NOT_PERMANENT = re.compile(r"\b(Instant|Sorcery)\b")
 
@@ -414,7 +412,7 @@ class Matches:
     def __init__(self, db, data, library, look_up=lambda names: None):
         self.db, self.look_up = db, look_up
         self.videos, self.replays, self.library = Path(data) / "matches", Path(data) / "replays", Path(library)
-        self.lock, self.seen = threading.Lock(), None
+        self.commanders = lru_cache(maxsize=5000)(self._commanders)      # a card list never changes, and reading thousands is slow
 
     # Forge replays are kept as files next to the database, named like the engine's game id
     def replay_path(self, game):
@@ -450,10 +448,13 @@ class Matches:
                 rows.append(self._forge_row(g))
         return rows
 
+    def _commanders(self, snapshot):
+        return tuple(c["name"] for c in self.db.cards(snapshot) if c["commander"])
+
     def _forge_row(self, g):
         seats, result = json.loads(g["seats"]), json.loads(g["result"])
         names = unique([s["name"] for s in seats])
-        players = [{"name": n, "ai": s["ai"], "commander": [c["name"] for c in self.db.cards(s["snapshot"]) if c["commander"]],
+        players = [{"name": n, "ai": s["ai"], "commander": list(self.commanders(s["snapshot"])),
                     "yours": i == g["hero"]} for i, (n, s) in enumerate(zip(names, seats))]
         w = result.get("winner")
         return {"id": f"forge:{g['id']}", "source": "forge", "title": "", "created": g["created"], "players": players, "date": "",

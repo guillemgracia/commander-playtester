@@ -91,3 +91,7 @@ def test_matches_api(web, monkeypatch):  # noqa: F811
     assert list(uids) == ["New Card"]
     web.delete(f"/api/runs/{run['id']}")
     assert web.get(f"/api/matches/forge:{game['id']}").status_code == 404 and not list(main.matches.replays.glob(f"{game['id']}-*"))
+
+
+def test_ids_too_large_for_the_database(web):
+    assert web.get(f"/api/matches/forge:{10 ** 30}").status_code == 404

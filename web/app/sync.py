@@ -260,23 +260,19 @@ class Sync:
         try:
             user_id = u["id"] or dk.archidekt_user(name)["id"]
             owned, infos = dk.archidekt_collection(user_id, lambda d, t: c.update(done=d, total=t))
-            with self.editing, self.db.lock:
+            with self.editing, self.db.together():
                 now = self.user(name)
                 if now and now["collection"]:       # not switched off meanwhile
                     self.db.save_cards(infos)
-                    self.db.con.execute("BEGIN")
                     self.db.con.execute("DELETE FROM owned WHERE user=?", (name,))
                     self.db.con.executemany("INSERT INTO owned(name,user,qty) VALUES(?,?,?)"
                                             " ON CONFLICT(name,user) DO UPDATE SET qty=qty+excluded.qty",
                                             [(n, name, q) for n, q in owned.items()])
-                    self.db.con.execute("COMMIT")
                 self.edit(name, lambda x: x.update(id=user_id, collected=time.time()))
         except dk.DeckError as e:
             error = str(e)
         except Exception as e:
             log.exception("collection sync failed")
-            if self.db.con.in_transaction:
-                self.db.con.execute("ROLLBACK")
             error = f"Collection sync failed: {e}"
         finally:
             c.update(running=False, error=error)

@@ -20,7 +20,7 @@ Plays 4-player Commander games headless with [Forge](https://github.com/Card-For
 | `src/get_combos.py` | Renews `combos.txt` |
 | `tests/` | Tests of the score-based AI: `python3 -m pytest engine/tests` |
 | `ais.json` | The AIs that come with the engine, with their labels |
-| `profiles/` | Forge's AI profiles, plus `Heuristic` (Default with the Monte Carlo layer off) |
+| `profiles/` | The two of Forge's AI profiles that `ais.json` uses, plus `Heuristic` (Default with the Monte Carlo layer off) |
 
 Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker, default `2500m`), `AIS` (which entries of `ais.json` to offer, the first is the default), `EXTERNAL_AIS` (see below), `DATA_DIR` (`/data`, mount a volume).
 
@@ -58,7 +58,7 @@ It runs inside the engine, as an outside player on `127.0.0.1:9100`. What it doe
 
 ## Recording choices
 
-The service keeps every choice of every game in `/data/records/`, about 40 KB per game, as training data. Deleting a game keeps its record. Set `RECORD=0` to turn this off.
+The service keeps every choice of every game in `/data/records/`, 80 to 430 KB per game, as training data. Deleting a game keeps its record. Set `RECORD=0` to turn this off.
 
 `RECORD=1 src/run_shard.sh pods.tsv out` also writes `<pod>.jsonl.gz` with every choice of every seat, small ones such as targets and tutor picks included, as described in [docs/decision-format.md](docs/decision-format.md). Recorded games can differ slightly from unrecorded ones with the same seed.
 
