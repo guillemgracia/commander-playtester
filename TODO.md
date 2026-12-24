@@ -22,7 +22,7 @@ Ideas we talked about that are not the focus now. Nothing here has been started 
 ## Data
 
 - **Automatic backup of `matches.db`.** It holds the only copy of the reviews and notes, in a Docker volume on one PC. Until then, download it now and then under **Training data**.
-- Clean up old engine records and game logs. Records of deleted games are kept forever, about 40 KB or more per game.
+- Clean up old engine records and game logs. Records of deleted games are kept forever, 80 to 430 KB per game.
 - Read the first real video game from start to end, with a real transcript service and AI model, and check the result against the video.
 - Bring video games into the same format as the other recorded choices.
 

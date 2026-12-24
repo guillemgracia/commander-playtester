@@ -58,7 +58,7 @@ It runs inside the engine, as an outside player on `127.0.0.1:9100`. What it doe
 
 ## Recording choices
 
-The service keeps every choice of every game in `/data/records/`, about 40 KB per game, as training data. Deleting a game keeps its record. Set `RECORD=0` to turn this off.
+The service keeps every choice of every game in `/data/records/`, 80 to 430 KB per game, as training data. Deleting a game keeps its record. Set `RECORD=0` to turn this off.
 
 `RECORD=1 src/run_shard.sh pods.tsv out` also writes `<pod>.jsonl.gz` with every choice of every seat, small ones such as targets and tutor picks included, as described in [docs/decision-format.md](docs/decision-format.md). Recorded games can differ slightly from unrecorded ones with the same seed.
 
