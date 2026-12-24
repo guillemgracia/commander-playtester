@@ -394,6 +394,32 @@ def test_old_database_keeps_its_collection(tmp_path):
         assert db.owned("opt") == 2 and db.owners("Opt") == [{"user": "me", "qty": 2}]
 
 
+def test_opponents_with_an_engine_that_cannot_say(web, monkeypatch):
+    hero = add(web, "Hero")
+    monkeypatch.setattr(dk, "edhrec_popular", lambda *a: [f"o{n}" for n in range(8)])
+    monkeypatch.setattr(dk, "game_changers", lambda: set())
+    monkeypatch.setattr(main.runner, "changers", None)
+    monkeypatch.setattr(main.runner, "popular", None)
+    monkeypatch.setattr(main.runner, "fetch_average", lambda slug, bracket: add(web, slug))
+    real = main.runner.engine.check
+    monkeypatch.setattr(main.runner.engine, "check", lambda *a: (real(*a)[0], None))
+    main.runner.checked.clear()
+    body = {"deck_id": hero, "games": 1, "bracket": 2, "ai": "mc", "opponent_ai": "mc"}
+    r = wait_long(web, web.post("/api/runs", json=body).json()["id"])
+    assert r["status"] == "done" and "Update the engine" in r["note"], r
+    main.runner.checked.clear()
+
+
+def wait_long(web, run_id):
+    for _ in range(1500):
+        r = web.get(f"/api/runs/{run_id}").json()
+        if r["status"] not in ("preparing", "running"):
+            break
+        main.runner.wake.set()
+        threading.Event().wait(.02)
+    return r
+
+
 def test_random_opponents_differ_and_fit_the_bracket(web, monkeypatch):
     asked = []
 
@@ -402,12 +428,13 @@ def test_random_opponents_differ_and_fit_the_bracket(web, monkeypatch):
         n = int(slug[1:])
         if n == 1:
             raise dk.Missing("none")
+        extra = {4: "Ghostway", 5: "Card Forge Lacks"}.get(n, "Opt")
         cards = [{"name": slug, "qty": 1, "commander": True, "type": "Creature", "colors": "U"},
-                 {"name": "Rhystic Study" if n == 2 else "Opt", "qty": 1, "commander": False, "type": "Other", "colors": ""},
+                 {"name": "Rhystic Study" if n == 2 else extra, "qty": 1, "commander": False, "type": "Other", "colors": ""},
                  {"name": "Island", "qty": 98, "commander": False, "type": "Land", "colors": ""}]
         return dk.finish({"source": "edhrec", "source_id": f"{slug}/{bracket}", "name": slug, "samples": 5 if n == 3 else 500,
                           "owner": "EDHREC average", "art": None, "bracket": bracket, "updated": None}, cards)
-    monkeypatch.setattr(dk, "edhrec_popular", lambda: [f"c{n}" for n in range(1, 20)])
+    monkeypatch.setattr(dk, "edhrec_popular", lambda: [f"c{n}" for n in range(1, 22)])
     monkeypatch.setattr(dk, "game_changers", lambda: {"Rhystic Study"})
     monkeypatch.setattr(dk, "edhrec_deck", average)
     monkeypatch.setattr(main.runner, "popular", None)
@@ -428,10 +455,15 @@ def test_random_opponents_differ_and_fit_the_bracket(web, monkeypatch):
         return [s for g in run["game_list"] for i, s in enumerate(g["seats"]) if i != g["hero"]]
     first = rivals()
     names = [s["name"] for s in first]
-    assert len(set(names)) == 12 and not {"c1", "c2", "c3"} & set(names) and {s["bracket"] for s in first} == {2}
+    assert len(set(names)) == 12 and not {"c1", "c2", "c3", "c4", "c5"} & set(names) and {s["bracket"] for s in first} == {2}
     second = [s["name"] for s in rivals()]
-    assert len(set(second) - set(names)) == 4 and len(asked) == len(set(asked)) == 19      # the four not met yet, nothing fetched twice
+    assert len(set(second) - set(names)) == 4 and len(asked) == len(set(asked)) == 21      # the four not met yet, nothing fetched twice
     assert not [d for d in web.get("/api/decks").json() if d["name"] in names]
+    seats = json.loads(main.db.one("SELECT seats FROM games ORDER BY id DESC LIMIT 1")["seats"])
+    assert all(s["ai_knows"] == 100 and s["ai_weak"] == [] for s in seats)
+    body["games"] = 20
+    r = wait_long(web, web.post("/api/runs", json=body).json()["id"])
+    assert r["status"] == "done" and r["note"].startswith("Only 16 bracket 2 EDHREC decks")
 
 
 def test_own_bracket(web, monkeypatch):
@@ -454,18 +486,26 @@ def test_random_opponents_of_older_versions_leave_the_list(tmp_path):
     assert [d["kind"] for d in db.all("SELECT kind FROM decks ORDER BY id")] == ["pool", "edhrec"]
 
 
-def test_cards_the_ai_plays_badly(web, monkeypatch):
+def test_how_much_the_ai_can_play(web, monkeypatch):
     monkeypatch.setattr(dk, "lookup_cards", lambda names: [])
-    deck = add(web, "Weak", LIST.replace("Sol Ring (C21) 263", "Ghostway"))
+    deck = add(web, "Weak", LIST.replace("Sol Ring (C21) 263", "Ghostway").replace("98 Island", "97 Island\n1 Card Forge Lacks"))
     d = web.get(f"/api/decks/{deck}").json()
-    assert d["weak"] == 1 and [c["name"] for c in d["cards"] if c["weak"]] == ["Ghostway"]
-    for answer in (None, httpx.ConnectError("off")):        # an older engine, no engine
-        main.runner.weak_cards.clear()
+    assert d["ai"] == {"knows": 98, "weak": ["Ghostway"], "lacks": ["Card Forge Lacks"]}
+    assert [c["name"] for c in d["cards"] if c["weak"]] == ["Ghostway"] and [c["name"] for c in d["cards"] if c["lacks"]] == ["Card Forge Lacks"]
+    assert next(x for x in web.get("/api/decks").json() if x["id"] == deck)["ai"]["knows"] == 98
+    asked = []
+    for answer in ({"unsupported": []}, None):        # an older engine, no engine
+        main.runner.checked.clear()
 
-        def post(*a, **k):
-            if answer:
-                raise answer
-            return httpx.Response(200, json={"unsupported": []})
+        def post(url, **k):
+            asked.append(answer)
+            if not answer:
+                raise httpx.ConnectError("off")
+            return httpx.Response(200, json=answer, request=httpx.Request("POST", "http://x"))
         monkeypatch.setattr(main.runner.engine.http, "post", post)
         d = web.get(f"/api/decks/{deck}").json()
-        assert d["weak"] is None and not any(c["weak"] for c in d["cards"])
+        assert d["ai"] is None and not any(c["weak"] for c in d["cards"])
+    web.get("/api/decks")
+    assert asked.count(None) == 1       # a silent engine is not asked again for every deck
+    main.runner.silent = 0
+    main.runner.checked.clear()

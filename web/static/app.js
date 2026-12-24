@@ -43,6 +43,7 @@ function art(d) {
 }
 
 // ---------- left panel
+const KNOWS = 'Share of the cards the playtest AI can play. 100% means it has no card known to cause trouble.';
 function drawSide() {
   const q = $('#filter').value.toLowerCase();
   const hit = d => (d.name + ' ' + d.commanders.join(' ')).toLowerCase().includes(q);
@@ -55,7 +56,7 @@ function drawSide() {
   }
   const deck = d => h('button', {class: 'deck', 'aria-current': String(d.id === current), onclick: () => { location.hash = '#/deck/' + d.id; }},
     art(d), h('span', {}, h('strong', {}, d.name), h('small', {}, d.problems.length ? 'Unfinished: ' + d.problems[0].replace('The deck has ', '') : d.commanders.join(' + '))),
-    d.games ? h('b', {title: 'Win rate over ' + many(d.games, 'game')}, pct(d.win_rate)) : '');
+    h('span', {class: 'nums'}, d.ai && h('small', {class: d.ai.knows < 100 ? '' : 'full', title: KNOWS}, `AI ${d.ai.knows}%`), d.games ? h('b', {title: 'Won, over ' + many(d.games, 'game')}, `Won ${pct(d.win_rate)}`) : ''));
   const list = [...groups].filter(([, l]) => l.length).flatMap(([title, l]) => [h('h2', {}, title, h('span', {}, l.length)), ...l.map(deck)]);
   const top = $('#decks').scrollTop;
   $('#decks').replaceChildren(...(list.length || !decks.length ? list : [h('p', {class: 'none'}, q ? 'No deck matches' : 'No decks in use')]));
@@ -116,9 +117,9 @@ function runForm(d) {
   const tell = () => { about.textContent = [...new Set([ai.value, oai.value])].map(v => ais.find(a => a.id === v)).filter(a => a?.description).map(a => `${a.label}: ${a.description}`).join(' '); };
   const others = decks.filter(x => x.id !== d.id && !x.problems.length);
   const opp = [1, 2, 3].map(i => h('label', {class: 'opp', hidden: true}, 'Opponent ' + i, h('select', {id: 'opp' + i},
-    ...others.map((x, j) => h('option', {value: x.id, selected: j === i - 1}, x.name)))));
+    ...others.map((x, j) => h('option', {value: x.id, selected: j === i - 1}, x.name + (x.ai ? ` (AI ${x.ai.knows}%)` : ''))))));
   const mode = h('select', {id: 'mode', onchange: () => { const own = mode.value === 'decks'; opp.forEach(o => { o.hidden = !own; }); level.hidden = own; }},
-    h('option', {value: 'random'}, 'Random EDHREC decks'),
+    h('option', {value: 'random'}, 'EDHREC, AI 100%'),
     others.length >= 3 && h('option', {value: 'decks'}, 'Decks I choose'));
   const guess = d.my_bracket || d.bracket || d.estimate, bracket = h('select', {id: 'bracket'}, h('option', {value: ''}, 'Any'),
     ...Object.entries(BRACKET).map(([n, t]) => h('option', {value: n, selected: +n === guess}, `${n}, ${t}`)));
@@ -136,7 +137,7 @@ function runForm(d) {
       await refresh(true);
     } catch (x) { err.textContent = x.message; go.disabled = false; }
   }}, h('label', {}, 'Games', games), h('label', {}, 'Opponents', mode), level, h('label', {}, 'Your deck is played by', ai), h('label', {}, 'Opponents are played by', oai),
-    about, d.weak > 0 && h('p', {class: 'dim small wide'}, `The AI plays ${many(d.weak, 'card')} of this deck badly, so its results may come out lower than the deck deserves. The Cards tab marks them.`), ...opp, h('label', {class: 'check wide'}, sub, 'Replace cards Forge does not have with basic lands'), h('div', {class: 'row wide'}, go), err);
+    about, d.ai && h('p', {class: 'dim small wide'}, ability(d) + (d.ai.weak.length ? ' Its results may come out lower than the deck deserves.' : '')), ...opp, h('label', {class: 'check wide'}, sub, 'Replace cards Forge does not have with basic lands'), h('div', {class: 'row wide'}, go), err);
 }
 
 const RUN = {preparing: 'Preparing', running: 'Playing', done: 'Finished', stopped: 'Stopped', failed: 'Could not start'};
@@ -195,15 +196,23 @@ function rank(name) {
   if (/^lands?$/i.test(name)) return 999;
   return view.group === 'type' ? 100 + TYPES.indexOf(name) : 500;
 }
-const WEAK = 'The playtest AI plays this card badly and often leaves it in hand.';
-let weakHere = new Set();      // of the open deck, for the card dialog
+const WEAK = 'The playtest AI plays this card badly and often leaves it in hand.', LACKS = 'Forge does not have this card, so the deck cannot be played with it.';
+let weakHere = new Map();      // of the open deck, for the card dialog
+const aiMark = (c, cls = '') => (c.weak || c.lacks) && h('span', {class: 'weak' + cls, title: c.lacks ? LACKS : WEAK}, 'AI');
+// "The playtest AI can play 97% of this deck. It plays 2 cards badly and Forge lacks 1."
+function ability(d) {
+  if (!d.ai) return '';
+  const {knows, weak, lacks} = d.ai;
+  return `The playtest AI can play ${knows}% of this deck. ` + (knows === 100 && !weak.length && !lacks.length ? 'None of its cards is known to cause trouble.'
+    : [weak.length && `It plays ${many(weak.length, 'card')} badly and often leaves ${weak.length === 1 ? 'it' : 'them'} in hand.`, lacks.length && `Forge does not have ${lacks.join(', ')}.`].filter(Boolean).join(' '));
+}
 function face(c) {
   const src = image(c.uid), label = c.qty > 1 ? c.qty + ' ' + c.name : c.name;
   const b = h('button', {class: 'card' + (src ? '' : ' blank'), title: c.name, 'aria-label': label, onclick: () => showCard(c.name)}, src ? '' : label);
   if (src) { const i = h('img', {src, alt: '', loading: 'lazy'}); i.onerror = () => { i.remove(); b.classList.add('blank'); b.prepend(label); }; b.append(i); }
   if (c.qty > 1 && src) b.append(h('span', {class: 'qty'}, c.qty));
   if (c.owned === 0 && !BASIC.test(c.name)) b.append(h('span', {class: 'missing', title: 'Not in your collection'}));
-  if (c.weak) b.append(h('span', {class: 'weak' + (c.qty > 1 && src ? ' low' : ''), title: WEAK}, 'AI'));
+  b.append(aiMark(c, c.qty > 1 && src ? ' low' : '') || '');
   return b;
 }
 function curve(cards) {
@@ -222,7 +231,7 @@ function cardList(d) {
     const list = by[g].sort(order);
     box.append(h('div', {class: 'pile'}, h('h4', {}, g, h('span', {}, `${total(list)}${cost(list) ? ' · ' + euro(cost(list)) : ''}`)),
       view.as === 'text'
-        ? h('ul', {}, ...list.map(c => h('li', {}, h('span', {class: 'n'}, c.qty), h('button', {class: 'name', onclick: () => showCard(c.name), onmouseenter: e => peek(e, c), onmouseleave: unpeek}, c.name, c.weak && h('span', {class: 'weak', title: WEAK}, 'AI')),
+        ? h('ul', {}, ...list.map(c => h('li', {}, h('span', {class: 'n'}, c.qty), h('button', {class: 'name', onclick: () => showCard(c.name), onmouseenter: e => peek(e, c), onmouseleave: unpeek}, c.name, aiMark(c)),
           h('span', {class: 'dim'}, euro(c.price)))))
         : h('div', {class: 'cards'}, ...list.map(c => face(c)))));
   }
@@ -232,7 +241,7 @@ function cardList(d) {
   return h('div', {}, h('div', {class: 'tools'}, pick('as', 'View as'), pick('group', 'Group by'), pick('sort', 'Sort by'), curve(d.cards)),
     h('p', {class: 'small dim'}, `${many(total(d.cards), 'card')}, about ${euro(cost(d.cards)) || 'no price'} on Cardmarket.` +
       (status.collection?.cards ? ` ${lack.length ? many(lack.length, 'card') + ' not in your collection' + (view.as === 'text' ? '.' : ', marked in yellow.') : 'You own all of it.'}` : '')),
-    d.weak > 0 && h('p', {class: 'small dim'}, `The playtest AI plays ${many(d.weak, 'card')} badly and often leaves ${d.weak === 1 ? 'it' : 'them'} in hand, marked `, h('span', {class: 'weak'}, 'AI'), '.'), box);
+    d.ai && h('p', {class: 'small dim'}, ability(d), d.ai.knows < 100 && [' Marked ', h('span', {class: 'weak'}, 'AI'), '.']), box);
 }
 async function showCard(name) {
   unpeek();
@@ -241,7 +250,7 @@ async function showCard(name) {
   const src = image(c.uid);
   dialog('one', h('div', {class: 'detail'}, src && h('img', {src, alt: c.name}), h('div', {}, h('h3', {}, c.name), h('p', {class: 'dim'}, ...symbols(c.mana), ' ', c.type_line),
     h('p', {class: 'rules'}, ...symbols(c.text)), h('p', {}, c.owned ? (c.owners.length === 1 && c.owners[0].user === status.username ? `You own ${c.owned}.` : `In the collection of ${c.owners.map(o => `${o.user === status.username ? 'you' : o.user} (${o.qty})`).join(', ')}.`) : c.owned === 0 ? 'Not in your collection.' : '', c.price ? ` From ${euro(c.price)} on Cardmarket.` : ''),
-    c.game_changer && h('p', {}, 'Game Changer'), current && weakHere.has(c.name) && h('p', {}, WEAK),
+    c.game_changer && h('p', {}, 'Game Changer'), current && weakHere.has(c.name) && h('p', {}, weakHere.get(c.name)),
     h('p', {class: 'row'}, h('a', {href: 'https://scryfall.com/search?q=' + encodeURIComponent('!"' + c.name + '"'), target: '_blank', rel: 'noreferrer'}, 'Open in Scryfall'), cancel('Close')))));
 }
 function unpeek() { $('#peek')?.remove(); }
@@ -360,10 +369,10 @@ let tab = 'cards';
 async function drawDeck(force) {
   const id = current, d = await api('/decks/' + id);
   if (id !== current) return;
-  weakHere = new Set(d.cards.filter(c => c.weak).map(c => c.name));
+  weakHere = new Map(d.cards.filter(c => c.weak || c.lacks).map(c => [c.name, c.lacks ? LACKS : WEAK]));
   const open = d.suggestions.filter(s => s.status === 'open').length;
   // Redraw only what changed, so a half-filled form and the scroll position survive polling.
-  const still = JSON.stringify([id, tab, d.name, d.problems, d.bracket, d.my_bracket, d.theorycrafted, tab === 'tests' ? [d.weak, status.engine?.ais, status.engine?.ai_details, decks.length] : [d.cards, status.collection?.cards]]);
+  const still = JSON.stringify([id, tab, d.name, d.problems, d.bracket, d.my_bracket, d.theorycrafted, tab === 'tests' ? [d.ai, status.engine?.ais, status.engine?.ai_details, decks.length] : [d.cards, status.collection?.cards]]);
   const live = JSON.stringify([open, tab === 'tests' ? [d.stats, d.runs, d.versions] : tab === 'suggestions' ? d.suggestions : 0]);
   if (!force && drawn === still + live) return;
   const same = !force && drawn.startsWith(still);

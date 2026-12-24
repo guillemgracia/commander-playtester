@@ -32,7 +32,7 @@ input[type=checkbox]{width:20px;min-height:20px;accent-color:var(--accent)}
 .deck:focus-visible{outline:3px solid var(--mark);outline-offset:-3px}
 .deck strong,.deck small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .deck strong{font-weight:600;font-size:15px}.deck small{color:var(--side-dim);font-size:13px}
-.deck b{font-size:14px;font-variant-numeric:tabular-nums}
+.deck b{font-size:13px}.deck .nums{text-align:right;font-variant-numeric:tabular-nums}.deck .nums .full{color:#8fdcab}
 .art{width:52px;height:40px;border-radius:5px;object-fit:cover;background:linear-gradient(135deg,var(--a,#8f7fd1),var(--b,#4b3a86))}
 #side footer{padding:12px 16px;border-top:1px solid #ffffff1f;display:grid;gap:8px}
 #side footer button{background:var(--mark);color:#1d1829}
