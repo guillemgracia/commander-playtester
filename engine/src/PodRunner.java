@@ -88,9 +88,9 @@ public class PodRunner {
         replace(file, names);
     }
 
-    /** The cards Forge marks as ones its AI plays badly, without those that hints.txt takes the mark from. */
+    /** The cards the AI plays badly: those Forge marks, without the ones hints.txt frees, and with the ones it calls weak. */
     static void writeWeakCards(Path file) throws IOException {
-        Set<String> names = new TreeSet<>();
+        Set<String> names = new TreeSet<>(Hints.WEAK);
         for (PaperCard c : FModel.getMagicDb().getCommonCards().getUniqueCards()) {
             if (c.getRules().getAiHints().getRemAIDecks()) { names.add(c.getRules().getName()); }
         }

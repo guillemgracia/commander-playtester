@@ -1,0 +1,115 @@
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from app import llm
+from tests.test_app import main, web  # noqa: F401
+
+SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"], "additionalProperties": False}
+SCRIPT, REQUESTS = [], []      # answers as (status, text or error, finish_reason)
+MODELS = [{"id": "models/big-1"}, {"id": "text-embedding-9"}, {"id": "no-json", "supported_parameters": ["tools"]}]
+
+
+class Vendor(BaseHTTPRequestHandler):
+    """Answers like an OpenAI-compatible service."""
+    def log_message(self, *a): pass
+
+    def reply(self, code, data, kind="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.reply(200, json.dumps({"data": MODELS}).encode())
+
+    def do_POST(self):
+        REQUESTS.append({**json.loads(self.rfile.read(int(self.headers["Content-Length"]))), "auth": self.headers.get("Authorization")})
+        code, text, end = SCRIPT.pop(0)
+        if code != 200: return self.reply(code, json.dumps({"error": {"message": text}}).encode())
+        chunks = [{"choices": [{"delta": {"content": c}}]} for c in text] + [{"choices": [{"delta": {}, "finish_reason": end}]},
+                                                                            {"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 7}}]
+        self.reply(200, b": hello\n\n" + b"".join(b"data: " + json.dumps(c).encode() + b"\n\n" for c in chunks) + b"data: [DONE]\n\n", "text/event-stream")
+
+
+@pytest.fixture
+def vendor(web, monkeypatch):
+    monkeypatch.setattr(main.videos, "step", lambda: False)      # a waiting video would ask too
+    main.db.run("DELETE FROM videos")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Vendor)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    main.db.run("DELETE FROM settings WHERE key LIKE 'secret:%' OR key LIKE 'llm%'")
+    for name in llm.SECRETS.values(): monkeypatch.setenv(name, "")
+    monkeypatch.setattr(main.llm, "stack", dict.fromkeys(llm.SECRETS, ""))
+    monkeypatch.setattr(main.agent, "env", None)
+    for v in llm.VENDORS.values():
+        if v["url"]: monkeypatch.setitem(v, "url", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    SCRIPT.clear()
+    REQUESTS.clear()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    main.db.run("DELETE FROM settings WHERE key LIKE 'secret:%' OR key LIKE 'llm%'")
+
+
+def use(web, name):
+    r = web.put("/api/llm", json={"tasks": {"videos": {"vendor": name, "model": "big-1"}}, "keys": {name + "_key": "s3cret"}})
+    assert r.status_code == 200 and "s3cret" not in r.text
+
+
+@pytest.mark.parametrize("name", [k for k in llm.VENDORS if k != "custom"])
+def test_every_vendor_answers_in_the_schema(web, vendor, name):
+    use(web, name)
+    SCRIPT[:] = [(200, 'Sure: ```json\n{"n": 3}\n```', "stop")]
+    a = main.llm.ask("judge", "Count", SCHEMA, "Be brief")       # without a choice of its own it follows the transcripts
+    assert a.data == {"n": 3} and a.usage == {"input": 50, "output": 7} and a.model == f"{name} big-1"
+    sent = REQUESTS[0]
+    assert sent["auth"] == "Bearer s3cret" and sent["messages"][0] == {"role": "system", "content": "Be brief"}
+    assert sent["response_format"]["type"] == ("json_object" if name == "deepseek" else "json_schema")
+    assert web.get(f"/api/llm/{name}/models").json() == [{"id": "big-1", "label": "big-1"}]
+
+
+def test_looser_formats_and_one_correction(web, vendor):
+    use(web, "openai")
+    SCRIPT[:] = [(400, "response_format json_schema is not supported", None), (200, '{"n": "three"}', "stop"), (200, '{"n": 3}', "stop")]
+    a = main.llm.ask("videos", "Count", SCHEMA)
+    assert a.data == {"n": 3} and a.usage["output"] == 14
+    assert [r["response_format"]["type"] for r in REQUESTS] == ["json_schema", "json_object", "json_object"]
+    assert "could not be used" in REQUESTS[2]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("script,kind,says", [
+    ([(401, "bad", None)], llm.Blocked, "does not accept the key"), ([(429, "quota", None)] * 4, llm.Blocked, "limit was reached"),
+    ([(404, "none", None)], llm.Blocked, "does not have the model"), ([(200, '{"n', "length")], llm.Problem, "larger output"),
+    ([(400, "maximum context length is 8", None)], llm.Problem, "too long"), ([(200, "no", "stop")] * 2, llm.Problem, "Try another model"),
+    ([(400, "odd", None)] * 3, llm.Problem, "refused the request")])
+def test_failures_can_be_read(web, vendor, script, kind, says):
+    use(web, "openai")
+    SCRIPT[:] = script
+    with pytest.raises(llm.Problem, match=says) as e: main.llm.ask("videos", "Count", SCHEMA)
+    assert type(e.value) is kind
+
+
+def test_a_model_that_reads_half_is_caught(web, vendor):
+    use(web, "openai")
+    SCRIPT[:] = [(200, '{"n": 3}', "stop")]
+    with pytest.raises(llm.Problem, match="only the beginning"): main.llm.ask("videos", "word " * 1000, SCHEMA)
+
+
+def test_settings(web, vendor):
+    with pytest.raises(llm.Blocked, match="Claude account"): main.llm.ask("videos", "x", SCHEMA)
+    r = web.put("/api/llm", json={"keys": {"claude_token": "s3cret"}})
+    assert "s3cret" not in r.text and r.json()["secrets"]["claude_token"] == "settings" and main.agent.env["CLAUDE_CODE_OAUTH_TOKEN"] == "s3cret"
+    assert web.put("/api/llm", json={"keys": {"claude_token": ""}}).json()["secrets"]["claude_token"] is None
+    assert web.get("/api/llm/openai/models").status_code == 400
+    for bad in ({"custom_url": "file:///x"}, {"keys": {"github_token": "x"}}, {"tasks": {"videos": {"vendor": "x", "model": "y"}}}):
+        assert web.put("/api/llm", json=bad).status_code == 400
+    custom = {"vendor": "custom", "model": "own"}
+    assert web.put("/api/llm", json={"custom_url": vendor + "/", "tasks": {"judge": custom}}).json()["tasks"][1]["vendor"] == "custom"
+    SCRIPT[:] = [(200, '<think>{hm}</think>{"n": 1}', "stop")]
+    assert main.llm.ask("judge", "x", SCHEMA).data == {"n": 1} and REQUESTS[0]["auth"] is None
+    assert web.put("/api/llm", json={"tasks": {"judge": None}}).json()["tasks"][1]["follows"]

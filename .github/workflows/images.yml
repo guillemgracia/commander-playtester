@@ -38,6 +38,7 @@ jobs:
         with:
           context: ${{ matrix.part }}
           build-contexts: dataset=./dataset
+          build-args: ENGINE_REVISION=${{ github.sha }}
           push: true
           tags: |
             ghcr.io/${{ github.repository }}-${{ matrix.part }}:latest

@@ -426,6 +426,7 @@ class Matches:
     def forget(self, games):
         for g in games:
             self.replay_path(g).unlink(missing_ok=True)
+            self.db.run("DELETE FROM judgements WHERE match_id=?", f"forge:{g['id']}")      # the id can be used again
 
     def _files(self, folder, pattern, read):
         rows = []
@@ -463,7 +464,15 @@ class Matches:
         for word in q.lower().split():
             rows = [r for r in rows if word in json.dumps([r["title"], r.get("channel"), r["players"]], ensure_ascii=False).lower()]
         rows = [r for r in rows if not source or r["source"] == source]
-        return {"counts": counts, "total": len(rows), "matches": rows[offset:offset + limit]}
+        return {"counts": counts, "total": len(rows), "matches": [{**r, "score": self.score(r["id"])} for r in rows[offset:offset + limit]]}
+
+    def score(self, match_id):
+        """What the judge gave the match: 0 good, 1 simple mistake, 2 invalid. None when it wasn't judged since it last changed."""
+        row = self.db.one("SELECT score, created FROM judgements WHERE match_id=?", match_id)
+        path = self.videos / f"{match_id.removeprefix('video:')}.json"
+        if not row or match_id.startswith("video:") and path.stat().st_mtime > row["created"]:      # read again since
+            return None
+        return row["score"]
 
     def get(self, match_id):
         """The match with its replay, or None."""

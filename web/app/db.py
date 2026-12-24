@@ -105,6 +105,14 @@ CREATE TABLE IF NOT EXISTS videos(       -- transcripts of recorded games, see v
   note TEXT,
   uploaded INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS judgements(   -- the AI's review of a match, see judge.py
+  match_id TEXT PRIMARY KEY,
+  stamp TEXT NOT NULL,             -- of the replay it read
+  score INTEGER NOT NULL,          -- 0 good | 1 simple mistake | 2 invalid
+  model TEXT NOT NULL,
+  created REAL NOT NULL,
+  review TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 """
 

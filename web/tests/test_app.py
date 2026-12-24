@@ -26,6 +26,8 @@ LIST = "Commander\n1 Hylda of the Icy Crown\n\nDeck\n1x Sol Ring (C21) 263\n98 I
 @pytest.fixture(scope="module")
 def web():
     with TestClient(main.app) as c:
+        # every test file enters the app again, but the loops of the first time never stop: two runners would play each game twice
+        main.runner.start = main.library.start = lambda: None
         yield c
 
 
@@ -488,7 +490,9 @@ def test_how_much_the_ai_can_play(web, monkeypatch):
     monkeypatch.setattr(dk, "lookup_cards", lambda names: [])
     deck = add(web, "Weak", LIST.replace("Sol Ring (C21) 263", "Ghostway").replace("98 Island", "97 Island\n1 Card Forge Lacks"))
     d = web.get(f"/api/decks/{deck}").json()
-    assert d["ai"] == {"knows": 98, "weak": ["Ghostway"], "lacks": ["Card Forge Lacks"]}
+    assert d["ai"] == {"knows": 98, "weak": ["Ghostway"], "lacks": ["Card Forge Lacks"], "commander": []}
+    led = add(web, "Led badly", LIST.replace("Hylda of the Icy Crown", "Ghostway"))
+    assert web.get(f"/api/decks/{led}").json()["ai"]["commander"] == ["Ghostway"]
     assert [c["name"] for c in d["cards"] if c["weak"]] == ["Ghostway"] and [c["name"] for c in d["cards"] if c["lacks"]] == ["Card Forge Lacks"]
     assert next(x for x in web.get("/api/decks").json() if x["id"] == deck)["ai"]["knows"] == 98
     asked = []

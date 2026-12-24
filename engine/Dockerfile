@@ -42,6 +42,8 @@ COPY --from=runner /build /app/build
 COPY profiles /app/profiles
 COPY ais.json hints.txt scores.txt /app/
 COPY src/engine.py src/parse_log.py src/score_player.py /app/src/
+ARG ENGINE_REVISION=
+ENV ENGINE_REVISION=${ENGINE_REVISION}
 USER engine
 # A typo in scores.txt stops the build too.
 RUN python3 /app/src/score_player.py check

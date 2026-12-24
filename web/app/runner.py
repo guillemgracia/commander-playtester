@@ -54,6 +54,21 @@ class Engine:
         r = self.http.get(f"/games/{game_id}/replay")
         return r.content if r.status_code == 200 else None
 
+    def records(self):
+        """The training records the engine keeps: [{key, time}]. Nothing from an engine that cannot list them."""
+        r = self.http.get("/records")
+        if r.status_code == 404:
+            return []
+        r.raise_for_status()
+        return r.json()["records"]
+
+    def record(self, key):
+        r = self.http.get(f"/records/{key}")
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.content
+
     def cancel(self, game_id):
         try:
             self.http.delete(f"/games/{game_id}")
@@ -159,7 +174,8 @@ class Runner:
         return dk.to_dck(name, cards, renames), missing
 
     def ability(self, name, snapshot):
-        """How well the AI can play a deck: {knows: percent, weak: names, lacks: names}. None when unknown."""
+        """How well the AI can play a deck: {knows: percent, weak: names, lacks: names, commander: the
+        commanders among those, which matter far more than one card in 100}. None when unknown."""
         if time.time() < self.silent and time.time() > self.checked.get(snapshot, (0,))[0]:
             return None
         try:
@@ -171,7 +187,8 @@ class Runner:
             return None
         cards = self.db.cards(snapshot)
         lacks = {c["name"] for c in cards if dk.forge_name(c) in lacks}
-        return {"knows": share(cards, {*weak, *lacks}), "weak": weak, "lacks": sorted(lacks)}
+        return {"knows": share(cards, {*weak, *lacks}), "weak": weak, "lacks": sorted(lacks),
+                "commander": [c["name"] for c in cards if c["commander"] and c["name"] in {*weak, *lacks}]}
 
     def prepare(self, run):
         hero = self.db.one("SELECT * FROM decks WHERE id=?", run["deck_id"])
