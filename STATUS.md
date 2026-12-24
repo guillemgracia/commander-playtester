@@ -19,7 +19,7 @@ Everything is in a testing phase. The match database format, the judge and the p
 | My review | Your own score and notes, for a match or for one step of it |
 | Training data | Every match in one database, `matches.db`, which you can download. A deleted playtest stays in it |
 | Deck chat and suggestions | A Claude chat per deck that sees the deck, its playtests and your collection, and writes suggestions you accept or dismiss |
-| Video games | Turns the transcript of a recorded game into a checked list of plays, with the AI vendor you choose. Works through whole YouTube channels by itself, from their first game to today, and then looks for new videos every day. The judge sends what breaks the rules or seems to be missing back to the AI, which corrects it with words of the transcript as proof |
+| Video games | Turns the transcript of a recorded game into a checked list of plays, with the AI vendor you choose. Works through whole YouTube channels by itself, from their first game to today, and then looks for new videos every day. Can be paused and stopped, and shows how far each video is. The judge sends what breaks the rules or seems to be missing back to the AI, which corrects it with words of the transcript as proof |
 | Settings | In the app or in `docker-compose.yml`. Keys only as variables in Portainer |
 
 An LLM is used in two places only: the deck chat with its suggestions, and reading transcripts.

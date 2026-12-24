@@ -112,7 +112,7 @@ def upload(web, **kw):
 
 
 def only(web):
-    return web.get("/api/videos").json()["videos"][0]
+    return web.get("/api/videos/list").json()[0]
 
 
 def test_uploaded_game_is_saved_with_tags(web, vids, monkeypatch):
@@ -125,7 +125,7 @@ def test_uploaded_game_is_saved_with_tags(web, vids, monkeypatch):
     assert [(d["bracket"], d["bracket_from"]) for d in saved["tags"]["decks"]][:2] == [(4, "creator"), (2, "estimated minimum")]
     assert len(saved["plays"]) == 36
     assert web.delete("/api/videos/abcdefghijk").status_code == 200
-    assert not list(vids.matches.iterdir()) and not web.get("/api/videos").json()["videos"]
+    assert not list(vids.matches.iterdir()) and not web.get("/api/videos/list").json()
 
 
 def test_other_videos_are_left_out(web, vids, monkeypatch):
@@ -233,16 +233,17 @@ def test_a_channel_is_read_from_its_first_game_to_today(web, vids, monkeypatch, 
     ch = channel(web)
     titled = name != "supadata"
     assert ch["listed"] and ch["videos"] == 6 and ch["to_fetch"] == (4 if titled else 6) and not transcripts(calls) and not web.get("/api/videos").json()["searching"]
-    assert [x["id"] for x in web.get("/api/videos/titles?channel=@c").json()] == ["fffffffffff", "eeeeeeeeeee", "ddddddddddd", *reversed(IDS)]
+    assert [x["id"] for x in web.get("/api/videos/list?channel=@c").json()] == ["fffffffffff", *([] if titled else ["eeeeeeeeeee", "ddddddddddd"]), *reversed(IDS)]
+    assert len(web.get("/api/videos/left-out?channel=@c").json()) == (2 if titled else 0)
     web.put("/api/videos/config", json={"daily": True})
     while step(vids): pass
     got = transcripts(calls)
     assert got == ["fffffffffff", *([] if titled else ["eeeeeeeeeee", "ddddddddddd"]), *reversed(IDS)]      # oldest first, and all of them
     ch = channel(web)
-    assert ch["to_fetch"] == 0 and ch["games"] == 2 and ch["to_read"] == len(got) - 2      # the AI keeps to its limit
+    assert ch["to_fetch"] == 0 and ch["passed"] == 2 and ch["to_read"] == len(got) - 2      # the AI keeps to its limit
     web.put("/api/videos/config", json={"limit": 9})
     while step(vids): pass
-    assert channel(web)["games"] == len(got)
+    assert channel(web)["passed"] == len(got)
 
     pages[0].insert(0, item("ggggggggggg"))                               # a new video, the next day
     n = len(calls)
@@ -288,7 +289,7 @@ def test_titles_can_be_sorted_by_hand(web, vids, services):
     web.put("/api/videos/config", json={"channels": ["@c"]})
     web.post("/api/videos/search")
     while step(vids): pass
-    def status(): return {x["id"][0]: x["status"] for x in web.get("/api/videos/titles?channel=@c").json()}
+    def status(): return {x["id"][0]: x["status"] for path in ("list", "left-out") for x in web.get(f"/api/videos/{path}?channel=@c").json()}
     assert status() == {"a": "listed", "b": "aside"}
     web.post("/api/videos/aaaaaaaaaaa/leave")
     web.put("/api/videos/config", json={"title_words": ["commander", "story"]})
@@ -319,7 +320,7 @@ def test_the_next_service_takes_over(web, vids, monkeypatch, services):
     assert sum("transcriptapi.com" in u for u, _ in calls) == 1      # not asked again
     spent.append("scrapecreators.com")
     upload(web, text="", link="https://youtu.be/bbbbbbbbbbb")      # clears the pause: the person may have changed something
-    assert not step(vids) and only(web)["status"] == "listed"
+    assert not step(vids) and [x["status"] for x in web.get("/api/videos/list").json()] == ["verified", "listed"]
     assert "ScrapeCreators has no free credits left" in web.get("/api/videos").json()["fetch_blocked"]
 
 
@@ -350,7 +351,7 @@ def test_an_update_in_the_middle_of_a_game_loses_nothing(web, vids, monkeypatch,
 
     def cut_off(*_):
         view = web.get("/api/videos").json()
-        assert view["videos"][0]["status"] == "working" and view["minutes"] == 0
+        assert view["reading"]["id"] == "abcdefghijk" and view["minutes"] == 0
         raise KeyboardInterrupt
     monkeypatch.setattr(main.llm, "ask", cut_off)
     with pytest.raises(KeyboardInterrupt): step(vids)
@@ -521,3 +522,72 @@ def test_new_words_also_spare_the_ai(web, vids):
     assert vids.db.one("SELECT status FROM videos WHERE id='talk'")["status"] == "aside" and (vids.texts / "talk.txt").exists()
     vids.pick("talk", True)
     assert vids.db.one("SELECT status FROM videos WHERE id='talk'")["status"] == "listed"
+
+
+def test_pause_and_stop(web, vids, monkeypatch, services):
+    calls, _, pages = services
+    vids.stack["transcriptapi_key"] = "k"
+    answer(monkeypatch, game())
+    web.put("/api/videos/config", json={"channels": []})
+    hold = lambda x: web.put("/api/videos/hold", json={"state": x}).raise_for_status()
+    status = lambda: {x["id"]: x["status"] for x in web.get("/api/videos/list").json()}
+    vids.db.run("DELETE FROM videos")
+    mine = upload(web, link="").json()["id"]
+    upload(web, text="", link="https://youtu.be/bbbbbbbbbbb")
+    hold("stopped")
+    assert not step(vids) and not calls and status() == {mine: "waiting", "bbbbbbbbbbb": "listed"}
+    hold("paused")
+    step(vids)
+    assert not calls and status() == {mine: "verified", "bbbbbbbbbbb": "listed"}      # the AI reads what is there
+    assert web.post("/api/videos/search").status_code == 400
+    hold("")
+    assert web.get("/api/videos").json()["daily"]                         # Start also turns the channels on
+    while step(vids): pass
+    assert status()["bbbbbbbbbbb"] == "verified" and len(transcripts(calls)) == 1
+
+
+def test_a_stop_keeps_what_the_ai_has_done(web, vids, monkeypatch):
+    asked = []
+    def ask(_, prompt, *more):
+        asked.append("<findings>" in prompt)
+        if len(asked) == 1: vids.hold("stopped")
+        return llm.Answer(fix() if asked[-1] else g, "test")
+    g = game()
+    g["plays"][4]["cards"] = ["Not A Card At All"]
+    monkeypatch.setattr(main.llm, "ask", ask)
+    upload(web)
+    step(vids)
+    row = lambda: web.get("/api/videos/list").json()[0]["status"]
+    assert asked == [False] and row() == "waiting" and vids.read_today() == 0
+    vids.hold("")
+    step(vids)
+    assert asked == [False, True] and row() in ("verified", "review")      # it goes on with the corrections
+
+
+def test_an_update_waits_for_the_transcript(vids, monkeypatch):
+    done = []
+    monkeypatch.setattr(vids, "step", lambda kind: kind == "fetch" and (time.sleep(.3), done.append(1)) and True)
+    monkeypatch.setattr(vids, "threads", {})
+    monkeypatch.setattr(vids, "closing", False)
+    vids.start()
+    time.sleep(.1)
+    vids.close()
+    assert done and not vids.threads["fetch"].is_alive()
+
+
+def test_each_video_says_how_far_it_is(web, vids, monkeypatch):
+    row = lambda: web.get("/api/videos/list").json()[0]
+    answer(monkeypatch, game())
+    upload(web)
+    assert (row()["done"], row()["passed"]) == (1, None)
+    step(vids)
+    assert (row()["done"], row()["passed"], row()["score"]) == (3, 1, 0)
+    main.db.run("INSERT INTO judgements(match_id,stamp,score,model,created,review) VALUES('video:abcdefghijk','x',2,'x',0,'{}')")
+    assert row()["passed"] == 0                                           # a big error
+    web.post("/api/videos/abcdefghijk/retry")
+    answer(monkeypatch, {**game(), "winner": ""})
+    vids.db.set_setting("videos", {"rounds": 0})
+    step(vids)
+    assert row()["status"] == "review" and row()["passed"] == 0 and "winner unclear" in row()["note"]
+    web.post("/api/videos/abcdefghijk/accept")
+    assert row()["passed"] == 1 and row()["note"].startswith("Accepted by you: ")

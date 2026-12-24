@@ -60,6 +60,7 @@ async def lifespan(_):
     library.start()
     match_judge.start()
     yield
+    videos.close()
 
 
 app = FastAPI(title="Commander playtester", lifespan=lifespan)

@@ -6,6 +6,7 @@ services:
   web:
     image: ghcr.io/guillemgracia/commander-playtester-web:latest
     restart: unless-stopped
+    stop_grace_period: 2m                    # an update waits for the transcript that is being fetched, because it is paid for
     ports:
       - "${PORT:-8080}:8080"
     environment:

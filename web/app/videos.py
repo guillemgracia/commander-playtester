@@ -18,6 +18,7 @@ import time
 import zipfile
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -445,6 +446,10 @@ class Config(BaseModel):
     github_token: str | None = Field(None, max_length=500)
 
 
+class Hold(BaseModel):
+    state: Literal["", "paused", "stopped"]
+
+
 class Upload(BaseModel):
     link: str = Field("", max_length=300)
     title: str = Field("", max_length=300)
@@ -455,6 +460,16 @@ class Upload(BaseModel):
 
 
 # ---------- 7. The queue
+
+ACCEPTED = "Accepted by you"
+# 1 when the judge lets a game pass: score 0 or 1 and nothing doubtful, or the person accepted it. 0 when not, NULL before that.
+VERDICT = f"""CASE WHEN v.status='review' THEN 0 WHEN v.status='verified' THEN v.note LIKE '{ACCEPTED}%' OR COALESCE(j.score, v.score, 0) < 2 END"""
+JUDGED = "videos v LEFT JOIN judgements j ON j.match_id='video:' || v.id"
+
+
+class Stopped(Exception):
+    """The person stopped the work in the middle of a game."""
+
 
 class Videos:
     """Every channel is listed from today back to its first video. Then the transcripts of its likely games are fetched from the oldest
@@ -477,6 +492,8 @@ class Videos:
         self.resting = {}       # service -> (until, why)
         self.stage = None       # what the AI does with it
         self.reading = None     # when the AI began with the current game
+        self.fetching = None    # (id, title) of the video whose transcript is on its way
+        self.closing, self.threads = False, {}
         self.counted = {}       # service -> when its credits were last asked for
         self.asked = set()      # channels the person wants to be listed or looked at now
         self.wakes = {"fetch": threading.Event(), "read": threading.Event()}      # reading takes minutes, so it has its own thread
@@ -582,6 +599,20 @@ class Videos:
                 video[k] = facts[k][:10] if k == "published" else facts[k]
                 self.db.run(f"UPDATE videos SET {k}=? WHERE id=?", video[k], video["id"])
 
+    # ----- pause and stop
+
+    def held(self):
+        """"": works. "paused": lists and fetches nothing, but the AI reads what is there. "stopped": the AI rests too. Outlasts a restart."""
+        return self.db.get_setting("videos_hold", "")
+
+    def hold(self, state):
+        """What has begun is finished and kept, because it is paid for: one transcript, or one answer of the AI."""
+        self.db.set_setting("videos_hold", state)
+        if state == "stopped": self.asked.clear()
+        if not state:
+            if not self.config()["daily"] and "daily" not in self.given: self.db.set_setting("videos", {**self.db.get_setting("videos", {}), "daily": True})
+            self.resume()
+
     # ----- adding videos
 
     def resume(self):
@@ -683,6 +714,7 @@ class Videos:
 
     def search(self):
         """The person asks for it: lists every channel, or looks for new videos."""
+        if self.held(): raise dk.DeckError("The work is paused or stopped. Go on with it first")
         self.asked = set(self.config()["channels"])
         self.resume()
 
@@ -697,11 +729,30 @@ class Videos:
 
     def pick(self, vid, wanted):
         """The person moves a video of a channel to the games, or away from them."""
-        self.db.run("UPDATE videos SET status=?, by_hand=1 WHERE id=? AND status IN ('listed','aside')", "listed" if wanted else "aside", vid)
+        self.db.run("UPDATE videos SET status=?, by_hand=1 WHERE id=? AND status IN ('listed','aside','waiting')", "listed" if wanted else "aside", vid)
         self.nudge()
 
-    def titles(self, channel):
-        return self.db.all("SELECT id, title, seconds, status, url FROM videos WHERE source=? AND status!='removed' ORDER BY place", channel)
+    def left_out(self, channel):
+        """What the title rules, the length, the person or the AI left out."""
+        return self.db.all("SELECT id, title, seconds, status, url, note FROM videos WHERE source=? AND status IN ('aside','skipped') ORDER BY status DESC, place", channel)
+
+    def games(self, channel):
+        """The videos of a channel that aren't left out, or the ones without a channel of the settings, and how far each one is.
+
+        `done` counts the finished steps: transcript, synthesized, judged. Then `passed` says how it ended.
+        """
+        names = self.config()["channels"]
+        where, args = ("v.source=? AND v.status!='skipped'", [channel]) if channel else (f"(v.source IS NULL OR v.source NOT IN ({','.join('?' * len(names))}))", names)
+        rows = self.db.all(f"""SELECT v.id, v.title, v.channel, v.published, v.url, v.status, v.note, v.uploaded, {VERDICT} passed, COALESCE(j.score, v.score) score
+            FROM {JUDGED} WHERE {where} AND v.status NOT IN ('aside','removed')
+            ORDER BY CASE v.status WHEN 'working' THEN 0 WHEN 'review' THEN 1 WHEN 'failed' THEN 2 WHEN 'verified' THEN 3 WHEN 'skipped' THEN 4 WHEN 'waiting' THEN 5 ELSE 6 END,
+            {VERDICT}, CASE WHEN v.status IN ('waiting','listed') THEN COALESCE(v.place, v.added) ELSE -v.added END""", *args)
+        texts, drafts = ({f.stem for f in folder.iterdir()} for folder in (self.texts, self.drafts))
+        for r in rows:
+            r["done"] = 3 if r["passed"] is not None else (r["id"] in texts) + (r["id"] in texts and r["id"] in drafts)
+            r["uploaded"] = bool(r["uploaded"])
+            if r["status"] == "listed" and (self.fetching or [None])[0] == r["id"]: r["status"] = "fetching"
+        return rows
 
     def upload(self, body):
         if body.file:
@@ -760,11 +811,12 @@ class Videos:
                 return "skipped", "Not a Commander game" + (f": {answer.data['why']}" if answer.data["why"] else "")
             state = {"game": answer.data, "model": answer.model, "rounds": 0, "found": 0, "corrected": 0, "told": []}
             self.save_draft(draft, state)
-        record, findings, wrong = self.examine(video, state["game"], decks, c)
+        record, findings, wrong, score, big = self.examine(video, state["game"], decks, c)
         transcript, stopped = corrections.Transcript(text), None
         while state["rounds"] < c["rounds"]:
             new = [f for f in findings if f["key"] not in state["told"]]
             if not new: break
+            if self.held() == "stopped": raise Stopped
             self.stage = f"Correcting what the judge found, round {state['rounds'] + 1}"
             try: answer = self.llm.ask("videos", corrections.request(asked, state["game"], new[:60]), corrections.schema(SCHEMA))
             except Problem as e:      # the game is good enough to keep without it
@@ -776,7 +828,7 @@ class Videos:
                 tried = self.examine(video, better, decks, c)
                 if tried[2] > wrong: used = 0      # more is wrong than before
                 else:
-                    record, findings, wrong = tried
+                    record, findings, wrong, score, big = tried
                     state.update(game=better, corrected=state["corrected"] + used)
             self.save_draft(draft, state)
             if not used: break
@@ -785,7 +837,9 @@ class Videos:
         good = record["check"]["status"] == "verified"
         self.write((self.matches if good else self.review) / f"{vid}.json", record)
         draft.unlink(missing_ok=True)
-        notes = list(record["check"]["problems"])
+        self.db.run("UPDATE videos SET score=? WHERE id=?", score, vid)
+        self.db.run("DELETE FROM judgements WHERE match_id=?", f"video:{vid}")      # of an earlier reading; the judge does this one again
+        notes = [*record["check"]["problems"], *(f"the judge found a big error: {x}" for x in big)]
         if state["found"]: notes.append(f"the judge asked about {state['found']} {'thing' if state['found'] == 1 else 'things'}, the AI made {state['corrected']} "
                                         f"{'correction' if state['corrected'] == 1 else 'corrections'}")
         if stopped: notes.append(f"the AI could not go through the judge's findings: {stopped}")
@@ -798,7 +852,7 @@ class Videos:
         part.replace(path)
 
     def examine(self, video, game, decks, c):
-        """(the record, what the judge would ask about, how much is surely wrong)"""
+        """(the record, what the judge would ask about, how much is surely wrong, its score, the big errors behind it)"""
         check, by_seat = verify(game, decks, c["min_plays"], c["min_ok"] / 100)
         record = {"id": ("youtube-" if video["url"] else "") + video["id"], "tags": tags(video, game, by_seat), "check": check,
                   "winner": game["winner"] or None, "turns": game["turns"], "eliminated": game["eliminated"], "made": "", "plays": game["plays"]}
@@ -808,7 +862,8 @@ class Videos:
             if missing: self.db.save_cards(dk.lookup_cards(missing))
         except dk.DeckError as e:
             log.warning("judging with the cards the app knows: %s", e)
-        errors = judge.judge_video(record, self.db.card)["errors"]
+        verdict = judge.judge_video(record, self.db.card)
+        errors = verdict["errors"]
         bad = [(k, x) for k, p in enumerate(record["plays"]) for x in p.get("issues") or []]
         found = [{"play": k, "text": f"{x}."} for k, x in bad] + [{"play": e["play"], "text": f"{e['title']}. {e['why']}"} for e in errors]
         found += [{"play": None, "text": f"{x}."} for x in check["problems"] if "of the plays pass" not in x] 
@@ -818,7 +873,8 @@ class Videos:
         for f in found:      # play numbers move when plays are added
             p = record["plays"][f["play"]] if f["play"] is not None else {}
             f["key"] = f"{p.get('turn')} {p.get('seat')} {f['text']}"
-        return record, found, len(bad) + sum(e["sure"] for e in errors) + len(check["problems"])
+        big = list(dict.fromkeys(e["title"] for e in errors if e["sure"] and e["severity"] == 2))
+        return record, found, len(bad) + sum(e["sure"] for e in errors) + len(check["problems"]), verdict["score"], big
 
     @staticmethod
     def write(path, record):
@@ -837,7 +893,7 @@ class Videos:
         record["check"]["status"] = "accepted by hand"
         self.write(self.matches / f"{vid}.json", record)
         path.unlink()
-        self.db.run("UPDATE videos SET status='verified' WHERE id=?", vid)
+        self.db.run("UPDATE videos SET status='verified', note=? || COALESCE(': ' || note, '') WHERE id=?", ACCEPTED, vid)
         self.nudge()
 
     def retry(self, vid):
@@ -888,19 +944,28 @@ class Videos:
     # ----- the worker
 
     def start(self):
-        for kind in self.wakes: threading.Thread(target=self._loop, args=(kind,), daemon=True).start()
+        self.closing = False
+        for kind in self.wakes:
+            self.threads[kind] = threading.Thread(target=self._loop, args=(kind,), daemon=True)
+            self.threads[kind].start()
+
+    def close(self):
+        """The app is being updated: a transcript that is on its way is paid for, so it is waited for. The AI's answer would take too long."""
+        self.closing = True
+        self.nudge()
+        if "fetch" in self.threads: self.threads["fetch"].join(100)
 
     def nudge(self):
         for w in self.wakes.values(): w.set()
 
     def _loop(self, kind):
-        while True:
+        while not self.closing:
             try:
                 busy = self.step(kind)
             except Exception:
                 log.exception("video step failed")
                 busy = False
-            if not busy:
+            if not busy and not self.closing:
                 self.wakes[kind].wait(30)
                 self.wakes[kind].clear()
 
@@ -909,10 +974,10 @@ class Videos:
         c, busy = self.config(), False
         if kind != "read":
             self.upload_finished()
-            busy = self.fetch_next(c)
+            busy = not self.held() and self.fetch_next(c)
             self.count_credits()
         if kind != "fetch":
-            busy = self.read_next(c) or busy
+            busy = self.held() != "stopped" and self.read_next(c) or busy
         if busy: self.nudge()       # what one did may be work for the other
         return busy
 
@@ -922,8 +987,10 @@ class Videos:
         try:
             try: busy = self.list_channels(c)
             except Blocked as e: stuck = e      # a transcript may still be possible
+            if self.held() or self.closing: return False
             video = self.next_listed(c)
             if video:
+                self.fetching = (video["id"], video["title"] or video["id"])
                 try: status, note = self.fetch(video)
                 except Blocked: raise
                 except Exception as e:
@@ -938,6 +1005,7 @@ class Videos:
         except Exception as e:
             log.exception("listing failed")
             self.state.update(fetch_blocked=f"Listing the channels failed: {e}", fetch_until=time.time() + 3600)
+        finally: self.fetching = None
         return False
 
     def read_today(self):
@@ -958,6 +1026,9 @@ class Videos:
             self.db.run("UPDATE videos SET status='waiting' WHERE id=?", video["id"])
             self.state.update(blocked=str(e), until=e.until or time.time() + 3600)
             return False
+        except Stopped:
+            self.db.run("UPDATE videos SET status='waiting' WHERE id=?", video["id"])
+            return False
         except (Problem, dk.DeckError) as e:
             status, note = "failed", str(e)
         except Exception as e:
@@ -973,10 +1044,11 @@ class Videos:
         for name in c["channels"]:
             ch = self.db.one("SELECT * FROM channels WHERE name=?", name) or {"listed": 0, "error": None, "checked": 0}
             n = {r["status"]: r["n"] for r in self.db.all("SELECT status, COUNT(*) n FROM videos WHERE source=? GROUP BY status", name)}
+            passed = self.db.one(f"SELECT COALESCE(SUM({VERDICT}), 0) n FROM {JUDGED} WHERE v.source=?", name)["n"]
             first = self.db.one("SELECT title FROM videos WHERE source=? AND status NOT IN ('aside','removed','skipped') ORDER BY place LIMIT 1", name)
             out.append({"name": name, "listed": bool(ch["listed"]), "error": ch["error"], "checked": ch["checked"] or None, "busy": name in self.asked,
                         "videos": sum(n.values()), "to_fetch": n.get("listed", 0), "likely": sum(n.values()) - n.get("aside", 0) - n.get("removed", 0), "to_read": n.get("waiting", 0) + n.get("working", 0),
-                        "games": n.get("verified", 0), "review": n.get("review", 0), "failed": n.get("failed", 0), "skipped": n.get("skipped", 0),
+                        "passed": passed, "not_passed": n.get("verified", 0) + n.get("review", 0) - passed, "failed": n.get("failed", 0), "skipped": n.get("skipped", 0),
                         "aside": n.get("aside", 0), "first": first and first["title"]})
         return out
 
@@ -984,11 +1056,10 @@ class Videos:
         c = self.config()
         return {**{k: self.state[k] for k in ("blocked", "fetch_blocked", "upload_error")}, "searching": bool(self.asked), "services": self.services(),
                 "until": self.state["until"] if self.state["blocked"] else None, "fetch_until": self.state["fetch_until"] if self.state["fetch_blocked"] else None,
+                "hold": self.held(), "fetching": self.fetching and self.fetching[1], "daily_fixed": "daily" in self.given,
                 "stage": self.stage, "waiting_for_tomorrow": self.read_today() >= c["limit"], "minutes": int((time.time() - self.reading) / 60) if self.reading else 0,
                 "daily": c["daily"], "limit": c["limit"], "read_today": self.read_today(), "channels": self.progress(c),
-                "videos": [{**v, "manual": bool(v["manual"]), "uploaded": bool(v["uploaded"])} for v in self.db.all(
-                    "SELECT id,title,channel,published,url,manual,added,status,note,uploaded FROM videos WHERE status NOT IN ('removed','aside')"
-                    " AND (status!='listed' OR manual=1 OR by_hand=1) ORDER BY status='working' DESC, added DESC, rowid DESC LIMIT 300")]}
+                "own": len(self.games("")), "reading": self.db.one("SELECT title, id FROM videos WHERE status='working'")}
 
 
 def routes(videos):
@@ -1018,9 +1089,18 @@ def routes(videos):
         videos.search()
         return {"ok": True}
 
-    @router.get("/titles")
-    def titles(channel: str):
-        return videos.titles(channel)
+    @router.put("/hold")
+    def hold(body: Hold):
+        videos.hold(body.state)
+        return {"ok": True}
+
+    @router.get("/left-out")
+    def left_out(channel: str):
+        return videos.left_out(channel)
+
+    @router.get("/list")
+    def games(channel: str = ""):
+        return videos.games(channel)
 
     @router.post("", status_code=201)
     def upload(body: Upload):

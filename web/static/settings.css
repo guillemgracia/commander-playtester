@@ -18,4 +18,16 @@
 .videos .wide{grid-column:1/-1}.titles{max-height:55vh;overflow:auto;margin:8px 0}.titles a{overflow-wrap:anywhere}
 .row button[aria-pressed=true]{color:var(--ink);text-decoration:none;font-weight:700}
 .set label.check{align-items:start}.set label.check input{flex:none;margin-top:3px}
-.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.bar progress{flex:1 1 160px;width:auto;height:10px;margin:0}
+.split{display:flex;gap:2px;height:12px;margin:6px 0 4px}.split i{min-width:3px;border-radius:2px}
+i.pass{background:var(--accent)}i.nopass{background:var(--bad)}i.read{background:color-mix(in oklab,var(--accent) 45%,var(--bg))}i.nogame{background:var(--dim)}i.left{background:var(--line)}
+.key-row{display:flex;flex-wrap:wrap;gap:2px 16px}.key-row i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}.key-row b{font-variant-numeric:tabular-nums}
+.fold{background:none;color:var(--ink);text-align:left;padding:8px 0;min-height:44px;justify-self:start}
+.fold::before{content:"";display:inline-block;width:7px;height:7px;border:solid var(--accent);border-width:0 2px 2px 0;transform:rotate(-45deg);margin:0 12px 2px 3px}
+.fold[aria-expanded=true]::before{transform:rotate(45deg)}
+.sub{padding-left:14px;border-left:2px solid var(--line)}.sub li:first-child{border-top:0}.sub>li:not(.pending)>a{grid-column:1/-1}.sub>li>a{overflow-wrap:anywhere;font-weight:600;color:var(--ink);text-underline-offset:3px}
+.vsteps{list-style:none;display:flex;flex-wrap:wrap;gap:2px 14px;margin:2px 0;padding:0;font-size:14px}
+.videos .vsteps li{display:block;border:0;padding:0;color:var(--dim)}.vsteps li>span:first-child:not(.sr){margin-right:4px}
+.videos .vsteps .done{color:var(--ink)}.videos .vsteps .at{color:var(--accent);font-weight:700}.videos .vsteps .pass{color:light-dark(#1f7a43,#7fd6a0);font-weight:700}.videos .vsteps :is(.nopass,.failed){color:var(--bad);font-weight:700}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.nowbox{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 16px;align-items:center;background:var(--soft);border-radius:10px;padding:14px 16px;margin:12px 0}
+.nowbox>strong{font-size:20px;line-height:1.2;overflow:visible;white-space:normal}.nowbox .row{gap:4px}.nowbox dl,.nowbox p{grid-column:1/-1;margin:0}.nowbox p:empty{display:none}.nowbox dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px}.nowbox dt{color:var(--dim)}.nowbox dd{margin:0;overflow-wrap:anywhere}

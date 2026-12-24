@@ -109,7 +109,8 @@ CREATE TABLE IF NOT EXISTS videos(       -- transcripts of recorded games, see v
   place INTEGER,                   -- order within that channel, higher is newer
   seconds INTEGER,
   by_hand INTEGER NOT NULL DEFAULT 0,    -- the person chose or left out this video of a channel
-  detailed INTEGER NOT NULL DEFAULT 0    -- its description was asked for, which costs a credit
+  detailed INTEGER NOT NULL DEFAULT 0,   -- its description was asked for, which costs a credit
+  score INTEGER                    -- the judge's, when the game was read
 );
 CREATE TABLE IF NOT EXISTS channels(     -- how far each YouTube channel is listed
   name TEXT PRIMARY KEY,           -- as written in the settings
@@ -151,7 +152,7 @@ class DB:
             self.con.execute("ALTER TABLE decks ADD COLUMN my_bracket INTEGER")
         columns = [r["name"] for r in self.con.execute("PRAGMA table_info(videos)")]
         for name, kind in {"source": "TEXT", "place": "INTEGER", "seconds": "INTEGER", "by_hand": "INTEGER NOT NULL DEFAULT 0",
-                           "detailed": "INTEGER NOT NULL DEFAULT 0"}.items():
+                           "detailed": "INTEGER NOT NULL DEFAULT 0", "score": "INTEGER"}.items():
             if name not in columns: self.con.execute(f"ALTER TABLE videos ADD COLUMN {name} {kind}")
         if self.one("SELECT 1 FROM sqlite_master WHERE name='collection_before'"):
             if self.get_setting("username"):
