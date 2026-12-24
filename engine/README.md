@@ -16,7 +16,8 @@ Plays 4-player Commander games headless with [Forge](https://github.com/Card-For
 | `src/smoke_test.py` | End-to-end check: `python3 src/smoke_test.py http://host:8081 <folder with .dck files>` |
 | `src/SeatPlayer.java` | Records a seat's choices, and lets a program outside Forge make them |
 | `src/example_player.py` | A small outside player to copy |
-| `src/score_player.py`, `scores.txt` | The score-based AI and its points, see below |
+| `src/score_player.py`, `scores.txt`, `combos.txt` | The score-based AI, its points and the combos it knows, see below |
+| `src/get_combos.py` | Renews `combos.txt` |
 | `tests/` | Tests of the score-based AI: `python3 -m pytest engine/tests` |
 | `ais.json` | The AIs that come with the engine, with their labels |
 | `profiles/` | Forge's AI profiles, plus `Heuristic` (Default with the Monte Carlo layer off) |
@@ -48,7 +49,7 @@ It runs inside the engine, as an outside player on `127.0.0.1:9100`. What it doe
 
 - Forge decides its mulligans, attacks and blocks, and settles modes, payments, triggers, and targets of plays that take more or fewer than exactly one.
 - It looks at one play at a time, not at what opponents may do next.
-- Combos: it knows the lists that come with Forge (`res/lists/*combos.txt`). It gives points for putting the pieces of its own deck's combos together, for breaking up a rival's, and for going round a complete one. It can't pick the targets of triggers, so a combo that depends on one, such as Kiki-Jiki with Zealous Conscripts, gets assembled but does not loop.
+- Combos: it knows about 40,000 that win or lock the game, from `combos.txt` and the lists that come with Forge. `combos.txt` is a reduced copy of the list of [Commander Spellbook](https://commanderspellbook.com/); `python3 src/get_combos.py` renews it. The AI gives points for putting the pieces of its own deck's combos together, for breaking up a rival's, and for going round a complete one. It can't pick the targets of triggers, so a combo that depends on one, such as Kiki-Jiki with Zealous Conscripts, gets assembled but does not loop.
 - Where no rule fits, it follows Forge's yes or no (`forge_agrees`, `forge_objects`).
 
 ## Patches to Forge

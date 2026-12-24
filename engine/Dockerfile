@@ -40,7 +40,7 @@ RUN useradd --create-home --home-dir /home/engine --uid 1000 engine && install -
 COPY --from=forge --chown=engine /opt/forge /opt/forge
 COPY --from=runner /build /app/build
 COPY profiles /app/profiles
-COPY ais.json hints.txt scores.txt /app/
+COPY ais.json hints.txt scores.txt combos.txt /app/
 COPY src/engine.py src/parse_log.py src/score_player.py /app/src/
 ARG ENGINE_REVISION=
 ENV ENGINE_REVISION=${ENGINE_REVISION}

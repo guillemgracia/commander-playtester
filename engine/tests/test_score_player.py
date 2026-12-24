@@ -133,3 +133,9 @@ def test_holds_the_instant_of_a_combo_until_the_rest_is_there(known):
     bond = play(1, "Bond", {"type": "GainLife"}, forge=True, source={**BOND, "type": "Instant"}, card_id=70)
     assert choose([bond], hand=[BOND, BLOOD])["choice"] == 0
     assert "combo" not in choose([bond], hand=[BOND], mine=[BLOOD])["why"]
+
+
+def test_knows_combos_of_three_and_both_names_of_a_card():
+    three = [c for c in sp.combos()["Exquisite Blood"] if len(c) == 3]
+    assert three
+    assert any(len(s) == 2 for s in sp.combos()["Bruce Banner"][0])

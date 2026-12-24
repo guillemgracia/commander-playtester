@@ -7,7 +7,8 @@ import functools, json, os, re, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = 9100   # as in ais.json; only reachable inside the container
-FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scores.txt")
+HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FILE = os.path.join(HOME, "scores.txt")
 LISTS = os.path.join(os.environ.get("FORGE_HOME", "/opt/forge"), "res", "lists")   # Forge's own combo lists
 RULES = """land land_new_color land_tapped land_bounces_itself ramp ramp_late draw draw_empty_hand creature creature_power other_permanent
 commander fits_plan mana_spent target_makes_mana target_land target_commander target_draws target_mana_value target_power
@@ -55,16 +56,17 @@ def read_scores(path=FILE):
 
 @functools.cache
 def combos():
-    """Every known combo by card name. A combo is a tuple of slots, and a slot the names of which any one will do."""
+    """Every known combo by card name. A combo is a set of slots, and a slot the names of which any one will do."""
     found = set()
-    for name, first in (("commander-bracket-combos.txt", 1), ("ai-commander-combos.txt", 1), ("ai-combos.txt", 2)):
+    for name, first in ((os.path.join(HOME, "combos.txt"), 0), ("commander-bracket-combos.txt", 1), ("ai-commander-combos.txt", 1),
+                        ("ai-combos.txt", 2)):
         try:
             with open(os.path.join(LISTS, name), encoding="utf-8") as f:
                 for line in f:
                     parts = [x.strip() for x in line.split("#")[0].split("|")]
-                    slots = [frozenset(n.strip() for n in x.split(" / ")) for x in parts[first:] if x]
+                    slots = [frozenset(n.strip() for n in x.split(" / ")) | {x.split(" // ")[0]} for x in parts[first:] if x]   # Forge names a card by its front
                     if len(slots) > 1:
-                        found.add(tuple(slots))
+                        found.add(frozenset(slots))
         except FileNotFoundError:
             print(f"combos: no {name} in {LISTS}", file=sys.stderr, flush=True)
     index = {}
@@ -95,7 +97,7 @@ class Table:
         s = q["state"]
         self.me, self.state, self.facts = q["seat"], s, q.get("cards", {})
         self.stack = {i["id"]: i for i in q.get("stack_items", [])}
-        self.board, self.cards = {}, {}
+        self.board, self.cards, self.known = {}, {}, {}
         for p in s["players"]:
             self.board[p["name"]] = p["battlefield"]
             for zone in ("graveyard", "command", "battlefield"):
@@ -128,7 +130,10 @@ class Table:
         return self.identity & (named or (set("WUBRG") if "Any" in made or "Combo" in made else set()))
 
     def completes_combo(self, card, owner):
-        return any(not lacks for _, lacks in missing(card["name"], self.names[owner] - {card["name"]}))
+        key = card["name"], owner
+        if key not in self.known:
+            self.known[key] = any(not lacks for _, lacks in missing(card["name"], self.names[owner] - {card["name"]}))
+        return self.known[key]
 
     def combo_rule(self, name, permanent):
         """How far playing this card brings a combo of my own deck."""
@@ -336,6 +341,7 @@ def decide(q, points, cards):
 def serve():
     """Answers in the background, for the engine to call before it starts any game."""
     points, cards = read_scores()
+    combos()   # read now, not during a game
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"

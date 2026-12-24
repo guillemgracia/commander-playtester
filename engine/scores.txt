@@ -21,7 +21,8 @@ commander            |   70 | It is my commander
 fits_plan            |   40 | It does what my commander's text asks for (its creature type, tokens, counters, graveyard...)
 mana_spent           |    5 | For each mana it costs, so mana doesn't go to waste
 
-# ---- Combos: known sets of cards that win or lock the game together. Only counts what the AI may see
+# ---- Combos: known sets of cards that win or lock the game together. Only counts what the AI may see.
+# The list is combos.txt, from Commander Spellbook (https://commanderspellbook.com/), plus the ones that come with Forge
 combo_finishes       |  300 | It puts the last missing card of a combo on the table
 combo_in_hand        |   60 | A card of a combo whose other cards I already have, in hand or on the table
 combo_one_away       |   15 | A card of a combo that lacks only one other card
