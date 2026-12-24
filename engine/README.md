@@ -45,6 +45,10 @@ It runs inside the engine, as an outside player on `127.0.0.1:9100`. What it doe
 - It looks at one play at a time, not at combinations or at what opponents may do next.
 - Where no rule fits, it follows Forge's yes or no (`forge_agrees`, `forge_objects`).
 
+## Patches to Forge
+
+`patches/` holds the few changes we make to Forge's own code. The Docker build downloads the original file, checks it, applies the patch and compiles it. `GameCopier.patch` keeps the look-ahead AI working after the initiative changes hands or a player leaves the game; without it every simulated turn can fail for the rest of that game.
+
 ## Recording choices
 
 The service keeps every choice of every game in `/data/records/`, about 40 KB per game, as training data. Deleting a game keeps its record. Set `RECORD=0` to turn this off.

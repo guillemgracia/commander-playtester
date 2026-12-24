@@ -16,6 +16,14 @@ FROM eclipse-temurin:21-jdk-noble AS runner
 ARG FORGE_VERSION=2.0.16
 COPY --from=forge /opt/forge/forge-gui-desktop-${FORGE_VERSION}-jar-with-dependencies.jar /forge.jar
 COPY src/*.java /src/
+# Forge's look-ahead AI stops working when it can't copy the game; the patch fixes the cases that come up in Commander.
+# The patched class goes in /build, which comes before Forge's jar on the classpath.
+ADD --checksum=sha256:48fd9b0e30d0f1059405386a2eb706553aff4b8cf26657479e2471fdb83bb0c1 \
+    https://raw.githubusercontent.com/Card-Forge/forge/forge-${FORGE_VERSION}/forge-ai/src/main/java/forge/ai/simulation/GameCopier.java /patched/forge/ai/simulation/GameCopier.java
+COPY patches /patches
+RUN apt-get update -qq && apt-get install -yqq patch >/dev/null \
+ && patch /patched/forge/ai/simulation/GameCopier.java /patches/GameCopier.patch \
+ && javac -nowarn -cp /forge.jar -d /build /patched/forge/ai/simulation/GameCopier.java
 RUN javac -nowarn -cp /forge.jar -d /build /src/PodRunner.java /src/SeatPlayer.java /src/ReplayWriter.java /src/Hints.java
 
 FROM python:3.13-slim
