@@ -95,7 +95,9 @@ def public_deck(d):
     commanders = [c for c in cards if c["commander"]]
     identity = {x for c in commanders for x in c["colors"]}
     s = summarize(games_of(d["id"], d["snapshot"]))
-    return {**{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket", "my_bracket")},
+    skill = runner.ability(d["name"], d["snapshot"])
+    return {"ai": skill,       # how much of the deck the playtest AI can play
+            **{k: d[k] for k in ("id", "source", "source_id", "kind", "name", "owner", "art", "bracket", "my_bracket")},
             "commanders": [c["name"] for c in commanders],
             "colors": [x for x in "WUBRG" if x in identity],
             "theorycrafted": bool(d["theorycrafted"]),
@@ -280,14 +282,14 @@ def get_deck(deck_id: int):
                              **{k: s[k] for k in ("games", "wins", "win_rate", "interval")}})
     played = games_of(deck_id, d["snapshot"])
     cards = db.cards(d["snapshot"])
-    weak = runner.weak(d["name"], d["snapshot"])
+    skill = runner.ability(d["name"], d["snapshot"]) or {"weak": [], "lacks": []}
     for c in cards:
-        c["weak"] = c["name"] in (weak or ())
+        c["weak"], c["lacks"] = c["name"] in skill["weak"], c["name"] in skill["lacks"]
         c.update({k: v for k, v in (db.card(c["name"]) or {}).items() if k in dk.IN_DECK and c.get(k) in (None, "", "Other")})
         c["owned"] = db.owned(c["name"])
     if any(not c.get("uid") for c in cards):
         learn_cards([c["name"] for c in cards if not c.get("uid")])
-    return {**public_deck(d), "cards": cards, "weak": None if weak is None else len(weak), "suggestions": suggestions(deck_id, cards), "versions": versions,
+    return {**public_deck(d), "cards": cards, "suggestions": suggestions(deck_id, cards), "versions": versions,
             "stats": {**summarize(played), "by_players": by_players(played), "stand_ins": stand_ins(played)},
             "runs": [public_run(r) for r in db.all("SELECT * FROM runs WHERE deck_id=? ORDER BY id DESC", deck_id)]}
 

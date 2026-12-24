@@ -4,6 +4,7 @@ import logging
 import random
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -24,18 +25,11 @@ class Engine:
         except (httpx.HTTPError, ValueError):
             return None
 
-    def check(self, dck):
-        r = self.http.post("/check", json={"dck": dck})
+    def check(self, dck, timeout=60):
+        """(cards Forge lacks, cards its AI plays badly). The second is None from an engine that can't say."""
+        r = self.http.post("/check", json={"dck": dck}, timeout=timeout)
         r.raise_for_status()
-        return r.json()["unsupported"]
-
-    def weak(self, dck):
-        """Cards of a deck that Forge's AI plays badly. None when the engine can't say."""
-        try:
-            r = self.http.post("/check", json={"dck": dck}, timeout=5)
-            return r.json().get("weak") if r.status_code == 200 else None
-        except (httpx.HTTPError, ValueError):
-            return None
+        return r.json()["unsupported"], r.json().get("weak")
 
     def start(self, game_id, seed, seats, timeout_s):
         """Queues a game. Returns why the engine refused it, or None."""
@@ -86,7 +80,14 @@ def deal(rng, pool, games):
     return out
 
 
+def share(cards, bad):
+    """Percent of the cards that are not in bad. 100 only when none is."""
+    total = sum(c["qty"] for c in cards)
+    return int(100 * (total - sum(c["qty"] for c in cards if c["name"] in bad)) / total) if total else 0
+
+
 POOL = 60           # most different opponents in one run
+LOOKUPS = 5         # EDHREC pages asked for at a time
 REFRESH = 30 * 86400        # how long an EDHREC average is kept
 
 
@@ -94,8 +95,8 @@ class Runner:
     def __init__(self, db, engine, timeout_s=900, matches=None):
         self.db, self.engine, self.timeout_s, self.matches = db, engine, timeout_s, matches
         self.wake = threading.Event()
-        self.checked = {}      # snapshot -> (renames, unsupported)
-        self.weak_cards = {}   # snapshot -> (until, names or None)
+        self.checked = {}      # snapshot -> (until, renames, unsupported, weak)
+        self.silent = 0        # the engine did not answer a question for a page; leave it alone until then
         self.popular = self.changers = None
 
     def start(self):
@@ -126,19 +127,27 @@ class Runner:
         except dk.DeckError as e:
             self.db.run("UPDATE runs SET status='failed', note=? WHERE id=? AND status='preparing'", str(e), run["id"])
 
-    def playable(self, name, snapshot, substitute):
-        """Returns (dck, unsupported cards). Two-faced cards get the name Forge knows."""
-        cards = self.db.cards(snapshot)
-        if snapshot not in self.checked:
-            missing = self.engine.check(dk.to_dck(name, cards))
+    def examine(self, name, snapshot, timeout=60):
+        """What the engine makes of a card list: (until, names Forge uses instead, cards it lacks, cards its AI plays
+        badly or None). Asked again every few minutes, because an engine update can change the answer."""
+        if time.time() > self.checked.get(snapshot, (0,))[0]:
+            cards = self.db.cards(snapshot)
+            missing, weak = self.engine.check(dk.to_dck(name, cards), timeout)
             full = {dk.forge_name(c): c["name"] for c in cards if dk.forge_name(c) != c["name"]}
             retry = {m: full[m] for m in missing if m in full}
             if retry:
-                still = self.engine.check(dk.to_dck(name, cards, retry))
+                still, weak = self.engine.check(dk.to_dck(name, cards, retry), timeout)
                 retry = {k: v for k, v in retry.items() if v not in still}
                 missing = [m for m in missing if m not in retry]
-            self.checked[snapshot] = (retry, missing)
-        renames, missing = self.checked[snapshot]
+            if weak is not None:
+                weak = sorted({c["name"] for c in cards if dk.forge_name(c) in weak or c["name"] in weak})
+            self.checked[snapshot] = (time.time() + 300, retry, missing, weak)
+        return self.checked[snapshot]
+
+    def playable(self, name, snapshot, substitute):
+        """Returns (dck, unsupported cards). Two-faced cards get the name Forge knows."""
+        cards = self.db.cards(snapshot)
+        _, renames, missing, _ = self.examine(name, snapshot)
         if missing and substitute:
             commander_names = {dk.forge_name(c) for c in cards if c["commander"]}
             if commander_names & set(missing):
@@ -149,16 +158,20 @@ class Runner:
             renames = {**renames, **{m: basic for m in missing}}
         return dk.to_dck(name, cards, renames), missing
 
-    def weak(self, name, snapshot):
-        """Names of the deck's cards that the AI plays badly, or None when unknown. Asked again every few minutes,
-        because an engine update can change the answer."""
-        until, names = self.weak_cards.get(snapshot, (0, None))
-        if time.time() > until:
-            cards = self.db.cards(snapshot)
-            found = self.engine.weak(dk.to_dck(name, cards))
-            names = None if found is None else {c["name"] for c in cards if dk.forge_name(c) in found}
-            self.weak_cards[snapshot] = (time.time() + (30 if found is None else 300), names)
-        return names
+    def ability(self, name, snapshot):
+        """How well the AI can play a deck: {knows: percent, weak: names, lacks: names}. None when unknown."""
+        if time.time() < self.silent and time.time() > self.checked.get(snapshot, (0,))[0]:
+            return None
+        try:
+            _, _, lacks, weak = self.examine(name, snapshot, 5)
+        except (httpx.HTTPError, ValueError, KeyError):
+            self.silent = time.time() + 30
+            return None
+        if weak is None:
+            return None
+        cards = self.db.cards(snapshot)
+        lacks = {c["name"] for c in cards if dk.forge_name(c) in lacks}
+        return {"knows": share(cards, {*weak, *lacks}), "weak": weak, "lacks": sorted(lacks)}
 
     def prepare(self, run):
         hero = self.db.one("SELECT * FROM decks WHERE id=?", run["deck_id"])
@@ -167,12 +180,19 @@ class Runner:
         if missing and not run["substitute"]:
             raise dk.DeckError("Forge does not have these cards: " + ", ".join(missing))
         note = "Replaced with basic lands: " + ", ".join(missing) if missing else None
-        hero_seat = {"deck_id": hero["id"], "name": hero["name"], "snapshot": run["snapshot"],
+        skill = self.ability(hero["name"], run["snapshot"]) or {}
+        hero_seat = {"ai_knows": skill.get("knows"), "ai_weak": skill.get("weak", []), "deck_id": hero["id"], "name": hero["name"], "snapshot": run["snapshot"],
                      "bracket": hero["my_bracket"] or hero["bracket"] or dk.estimate_bracket(self.db.cards(run["snapshot"])),
                      "ai": run["ai"], "dck": dck}
 
         spec = json.loads(run["opponents"])
         pool = self.random_pool(rng, spec.get("bracket"), hero, run) if spec["mode"] == "random" else None
+        if pool and any(s["ai_knows"] is None for s in pool):
+            old = "The engine could not say which decks the AI can play fully, so the opponents were not checked for that. Update the engine"
+            note = f"{note}. {old}" if note else old
+        if pool and len(pool) < min(POOL, 3 * run["games"]):
+            few = f"Only {len(pool)} {'' if spec.get('bracket') is None else 'bracket %d ' % spec['bracket']}EDHREC decks fit that the AI can play fully, so some play more than once"
+            note = f"{note}. {few}" if note else few
         chosen = [self.opponent_seat(i, run) for i in spec["deck_ids"]] if pool is None else None
 
         dealt = deal(rng, pool, run["games"]) if pool else None
@@ -197,54 +217,71 @@ class Runner:
         dck, missing = self.playable(deck["name"], deck["snapshot"], run["substitute"])
         if missing and not run["substitute"]:
             raise dk.DeckError(f"Forge does not have these cards of {deck['name']}: " + ", ".join(missing))
-        return {"deck_id": deck["id"], "name": deck["name"], "snapshot": deck["snapshot"],
+        skill = self.ability(deck["name"], deck["snapshot"]) or {}
+        return {"ai_knows": skill.get("knows"), "ai_weak": skill.get("weak", []),
+                "deck_id": deck["id"], "name": deck["name"], "snapshot": deck["snapshot"],
                 "bracket": deck["my_bracket"] or deck["bracket"] or dk.estimate_bracket(self.db.cards(deck["snapshot"])),
                 "ai": run["opponent_ai"], "dck": dck}
 
     def random_pool(self, rng, bracket, hero, run):
-        """EDHREC average decks at one bracket: enough for three new ones a game, the least played by this deck first,
-        and never with its own commander."""
+        """EDHREC average decks at one bracket that the AI can play in full: enough for three new ones a game, the least
+        played by this deck first, and never with its own commander."""
         if not self.popular or time.time() - self.popular[0] > 86400:
             self.popular = (time.time(), dk.edhrec_popular())
         if bracket and bracket <= 3 and (not self.changers or time.time() - self.changers[0] > 86400):
             self.changers = (time.time(), dk.game_changers())
         own = {dk.edhrec_slug(c["name"]) for c in self.db.cards(run["snapshot"]) if c["commander"]}
         level = bracket or "any"
-        met = {r["source_id"]: r["n"] for r in self.db.all(
-            "SELECT d.source_id, COUNT(*) n FROM games g JOIN runs r ON r.id=g.run_id, json_each(g.seats) s"
+        met = {r["id"]: r["n"] for r in self.db.all(
+            "SELECT d.id, COUNT(*) n FROM games g JOIN runs r ON r.id=g.run_id, json_each(g.seats) s"
             " JOIN decks d ON d.id=json_extract(s.value,'$.deck_id') WHERE r.deck_id=? AND d.source='edhrec' GROUP BY d.id", hero["id"])}
         known = self.db.get_setting("edhrec_known", {})     # what each lookup gave: [time, deck id, or 0 when it is no use]
         slugs = [s for s in self.popular[1] if s not in own]
         rng.shuffle(slugs)
-
-        def played(slug):
-            deck = self.db.one("SELECT source_id FROM decks WHERE id=?", known.get(f"{slug}/{level}", [0, 0])[1])
-            return met.get(deck["source_id"] if deck else f"{slug}/{level}", 0)
-        slugs.sort(key=played)
+        slugs.sort(key=lambda s: met.get(known.get(f"{s}/{level}", [0, 0])[1], 0))
         size = min(POOL, 3 * run["games"])
         pool, last_error, unreachable, until = {}, None, 0, time.time() + 240
-        for slug in slugs:
-            if len(pool) == size or unreachable == 3 or (len(pool) >= 3 and time.time() > until):
-                break
-            if not self.db.one("SELECT 1 FROM runs WHERE id=? AND status='preparing'", run["id"]):
-                break
-            key = f"{slug}/{level}"
+
+        def fetch(slug):
             try:
-                if time.time() - known.get(key, [0])[0] > REFRESH:
-                    self.db.run("UPDATE runs SET note=? WHERE id=? AND status='preparing'",
-                                f"Finding opponents, {len(pool)} of {size}", run["id"])
-                    known[key] = [time.time(), self.fetch_average(slug, bracket)]
-                    self.db.set_setting("edhrec_known", known)
-                    unreachable = 0
-                    time.sleep(0.3)
-                deck_id = known[key][1]
-                if deck_id:
-                    pool[deck_id] = self.opponent_seat(deck_id, run)
+                return slug, self.fetch_average(slug, bracket)
             except dk.DeckError as e:
-                last_error = e
-                unreachable += key not in known
+                return slug, e
+        with ThreadPoolExecutor(LOOKUPS) as threads:
+            for i in range(0, len(slugs), LOOKUPS):
+                if len(pool) >= size or unreachable >= 3 or (len(pool) >= 3 and time.time() > until):
+                    break
+                if not self.db.one("SELECT 1 FROM runs WHERE id=? AND status='preparing'", run["id"]):
+                    break
+                group = slugs[i:i + LOOKUPS]
+                old = [s for s in group if time.time() - known.get(f"{s}/{level}", [0])[0] > REFRESH]
+                if old:
+                    self.db.run("UPDATE runs SET note=? WHERE id=? AND status='preparing'",
+                                f"Finding opponents the AI can play, {len(pool)} of {size}", run["id"])
+                    for slug, found in threads.map(fetch, old):
+                        if isinstance(found, dk.DeckError):
+                            last_error = found
+                            unreachable += 1
+                        else:
+                            known[f"{slug}/{level}"] = [time.time(), found]
+                            unreachable = 0
+                    self.db.set_setting("edhrec_known", known)
+                for slug in group:
+                    deck_id = known.get(f"{slug}/{level}", [0, 0])[1]
+                    if not deck_id or len(pool) >= size:
+                        continue
+                    try:
+                        seat = self.opponent_seat(deck_id, {**run, "substitute": 0})
+                    except dk.DeckError as e:
+                        last_error = e
+                        continue
+                    if seat["ai_knows"] in (100, None):     # None: an engine too old to say, which the run notes
+                        pool[deck_id] = seat
         if len(pool) < 3:
-            raise dk.DeckError("Could not find three playable EDHREC opponents" + (f". Last problem: {last_error}" if last_error else ""))
+            if unreachable:
+                raise dk.DeckError(f"Could not find three EDHREC opponents. Last problem: {last_error}")
+            raise dk.DeckError(f"Found {len(pool)} EDHREC decks{' of bracket %d' % bracket if bracket else ''} that the AI can play fully, and a game needs three."
+                               " Pick another bracket, or choose the opponents yourself.")
         return list(pool.values())
 
     def fetch_average(self, slug, bracket):

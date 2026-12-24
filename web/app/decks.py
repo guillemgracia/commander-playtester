@@ -246,7 +246,7 @@ def edhrec_slug(name):
     return re.sub(r"[^a-z0-9]+", "-", re.sub(r"['’,.!?\"]", "", name)).strip("-")
 
 
-def edhrec_popular(pages=4):
+def edhrec_popular(pages=10):
     """Slugs of popular commanders, 100 a page, used to draw random opponents."""
     data = fetch_json(f"{EDHREC}/commanders/year.json", "EDHREC's list of commanders")
     lists = data.get("container", {}).get("json_dict", {}).get("cardlists", [])
