@@ -97,7 +97,7 @@ def test_replays_are_kept_apart(web, lib):  # noqa: F811
     with load_matches.Library(lib.path) as data:
         match = next(m for m in data.matches(cut_off=True) if m.id == row["id"])
         steps = list(match.replay())
-        assert [s["step"] for s in steps] == [0, 1, 2, 3] and steps[-1]["players"]["1"] == {"life": 31, "poison": 2, "commander_damage": {"Boss": 9}}
+        assert [s["step"] for s in steps] == [0, 1, 2, 3] and steps[-1]["day_night"] is None and steps[-1]["players"]["1"] == {"life": 31, "poison": 2, "commander_damage": {"Boss": 9}}
         assert steps[-1]["zones"]["0/battlefield"][1] == {"name": "Soldier", "type": "Creature - Soldier", "token": True, "id": "t1", "pt": "1/1", "attacking": 2}
         assert len(steps[0]["zones"]["0/hand"]) == 3 and len(steps[1]["zones"]["0/hand"]) == 2 and steps[3]["zones"]["0/library"]
         assert not list(next(data.matches(source="mage")).replay())

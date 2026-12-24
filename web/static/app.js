@@ -354,7 +354,7 @@ async function pollChat() {
     if (c.partial) rows.push(h('div', {class: 'msg assistant'}, ...prose(c.partial)));
     if (c.busy) rows.push(h('p', {class: 'did'}, (c.doing || 'Writing') + '…'));
     if (c.error) rows.push(h('p', {class: 'bad'}, c.error));
-    if (!c.enabled) rows.push(h('p', {}, 'The chat needs your Claude account. Run "claude setup-token" on a computer with Claude Code and add the token under Settings.'));
+    if (!c.enabled) rows.push(h('p', {}, 'The chat needs your Claude account. Run "claude setup-token" on a computer with Claude Code and set CLAUDE_CODE_OAUTH_TOKEN in Portainer.'));
     else if (!rows.length) rows.push(h('p', {class: 'dim'}, 'The agent sees this deck, its playtests and your collection. Tell it what you want: a theme, a power level, a budget, cards that must stay.'));
     log.replaceChildren(...rows);
     if (atEnd || first) log.scrollTop = log.scrollHeight;

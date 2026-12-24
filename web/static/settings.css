@@ -12,3 +12,6 @@
 .videos .row button.link{padding:6px 0}
 .state{font-size:14px;font-weight:600;white-space:nowrap}.state.verified{color:light-dark(#1f7a43,#7fd6a0)}.state.failed,.state.review{color:var(--bad)}.state.skipped,.state.waiting{color:var(--dim)}
 #videos>p{margin:12px 0}
+.key{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 16px}.key small{grid-column:1/-1;color:var(--dim)}
+.key code{font-size:14px;overflow-wrap:anywhere;color:var(--ink)}
+.set input:disabled,.set textarea:disabled,.set select:disabled{opacity:1;color:var(--dim);background:var(--soft)}

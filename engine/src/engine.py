@@ -136,7 +136,7 @@ class Worker(threading.Thread):
             if os.path.exists(log):
                 os.remove(log)
             decks = [os.path.join(folder(g), f"{i}.dck") for i in range(4)]
-            row = [g["key"], str(spec["seed"]), *decks, *(AIS[a]["brain"] for a in spec["ais"]), str(spec["timeout_s"])]
+            row = [g["key"], str(spec["seed"]), *decks, *(AIS[a]["brain"] for a in spec["ais"]), str(spec["timeout_s"]), ",".join(spec["ais"])]
             self.proc.stdin.write("\t".join(row) + "\n")
             self.proc.stdin.flush()
             self.wait_for(f"POD {g['key']} ")

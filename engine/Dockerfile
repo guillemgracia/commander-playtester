@@ -29,7 +29,7 @@ COPY patches /patches
 RUN apt-get update -qq && apt-get install -yqq patch >/dev/null \
  && patch /patched/forge/ai/simulation/GameCopier.java /patches/GameCopier.patch \
  && javac -nowarn -cp /forge.jar -d /build /patched/forge/ai/simulation/GameCopier.java
-RUN javac -nowarn -cp /build:/forge.jar -d /build /src/PodRunner.java /src/SeatPlayer.java /src/ReplayWriter.java /src/Reasons.java /src/Hints.java
+RUN javac -nowarn -cp /build:/forge.jar -d /build /src/PodRunner.java /src/SeatPlayer.java /src/RecordingController.java /src/TableState.java /src/ReplayWriter.java /src/Reasons.java /src/Hints.java
 
 FROM python:3.13-slim
 ARG FORGE_VERSION=2.0.16

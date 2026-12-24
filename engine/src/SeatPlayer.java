@@ -38,6 +38,7 @@ final class SeatPlayer extends LobbyPlayerAi {
     private final String gameId;
     private final List<String> records; // null: not recorded
     int asked, fellBack;
+    int unrecorded;
     private int failures;
     String lastProblem = "";
 
@@ -57,16 +58,27 @@ final class SeatPlayer extends LobbyPlayerAi {
 
     boolean isRemote() { return url != null; }
 
-    private static Map<String, Object> question(String decision, Player me, Map<String, Object> extra) {
+    static Map<String, Object> question(String decision, Player me, Map<String, Object> extra) {
         Map<String, Object> q = new LinkedHashMap<>();
         q.put("decision", decision);
         q.put("seat", me.getName());
-        q.put("state", state(me));
+        q.put("frame", ReplayWriter.lastFrame(me.getGame()));
+        q.put("state", TableState.of(me));
         q.putAll(extra);
         return q;
     }
 
-    private void record(Map<String, Object> question, Object chosen) { record(question, chosen, null); }
+    boolean records() { return records != null; }
+
+    /** The number of the last line written, whichever seat it is about. */
+    int lastLine() { return records.size() - 1; }
+
+    /** A line that could not be written. The game goes on; the count ends up in the record's first line. */
+    void unrecorded(RuntimeException e) {
+        if (unrecorded++ == 0) { System.err.println("A choice was not recorded: " + e); }
+    }
+
+    void record(Map<String, Object> question, Object chosen) { record(question, chosen, null); }
 
     /** scores: what an outside player gave each option, if it said so. */
     private void record(Map<String, Object> question, Object chosen, JsonElement scores) {
@@ -116,65 +128,7 @@ final class SeatPlayer extends LobbyPlayerAi {
 
     // ---- what the program sees: only information this seat is allowed to have
 
-    private static Map<String, Object> state(Player me) {
-        Game g = me.getGame();
-        Map<String, Object> s = new LinkedHashMap<>();
-        s.put("turn", g.getPhaseHandler().getTurn());
-        s.put("phase", String.valueOf(g.getPhaseHandler().getPhase()));
-        s.put("active", String.valueOf(g.getPhaseHandler().getPlayerTurn()));
-        List<Object> stack = new ArrayList<>();
-        for (SpellAbilityStackInstance i : g.getStack()) { stack.add(i.getStackDescription()); }
-        s.put("stack", stack);
-        List<Object> hand = new ArrayList<>();
-        for (Card c : me.getCardsIn(ZoneType.Hand)) { hand.add(card(c, me)); }
-        s.put("hand", hand);
-        List<Object> players = new ArrayList<>();
-        for (Player p : g.getPlayers()) {
-            Map<String, Object> o = new LinkedHashMap<>();
-            o.put("name", p.getName());
-            o.put("life", p.getLife());
-            o.put("hand_size", p.getCardsIn(ZoneType.Hand).size());
-            o.put("library_size", p.getCardsIn(ZoneType.Library).size());
-            Map<String, Integer> dmg = new LinkedHashMap<>();
-            for (Map.Entry<Card, Integer> e : p.getCommanderDamage()) { dmg.put(e.getKey().getName(), e.getValue()); }
-            o.put("commander_damage_taken", dmg);
-            for (ZoneType z : List.of(ZoneType.Battlefield, ZoneType.Graveyard, ZoneType.Command)) {
-                List<Object> cards = new ArrayList<>();
-                for (Card c : p.getCardsIn(z)) {
-                    if (z != ZoneType.Command || !c.isImmutable()) { cards.add(card(c, me)); }
-                }
-                o.put(z.name().toLowerCase(), cards);
-            }
-            players.add(o);
-        }
-        s.put("players", players);
-        return s;
-    }
-
-    private static Map<String, Object> card(Card c, Player viewer) {
-        Map<String, Object> o = new LinkedHashMap<>();
-        o.put("id", c.getId());
-        if (c.isFaceDown() && c.getController() != viewer) {
-            o.put("name", "Face-down card");
-        } else {
-            o.put("name", c.getName());
-            o.put("type", c.getType().toString());
-            ManaCost cost = c.getManaCost();
-            if (cost != null && !cost.isNoCost()) { o.put("cost", cost.toString()); }
-        }
-        if (c.isCommander()) { o.put("commander", true); }
-        if (c.isCreature()) { o.put("power", c.getNetPower()); o.put("toughness", c.getNetToughness()); }
-        if (c.isInPlay()) { o.put("tapped", c.isTapped()); if (c.isSick()) { o.put("summoning_sick", true); } }
-        return o;
-    }
-
-    private static Map<String, Object> entity(GameEntity e) {
-        Map<String, Object> o = new LinkedHashMap<>();
-        o.put("id", key(e));
-        o.put("name", e.getName());
-        if (e instanceof Card c) { o.put("controller", c.getController().getName()); }
-        return o;
-    }
+    // The table itself is in TableState.
 
     /** The names in the seat's own deck, which it may know; not their order. */
     private static Set<String> deck(Player me) {
@@ -187,7 +141,7 @@ final class SeatPlayer extends LobbyPlayerAi {
     private static List<Object> stackItems(Player me) {
         List<Object> out = new ArrayList<>();
         for (SpellAbilityStackInstance i : me.getGame().getStack()) {
-            Map<String, Object> o = card(i.getSourceCard(), me);
+            Map<String, Object> o = TableState.card(i.getSourceCard(), me);
             o.put("id", "stack:" + i.getId());
             o.put("controller", i.getActivatingPlayer().getName());
             o.put("kind", i.isSpell() ? "spell" : "ability");
@@ -195,7 +149,7 @@ final class SeatPlayer extends LobbyPlayerAi {
             List<Object> aimed = new ArrayList<>();
             for (SpellAbilityStackInstance part = i; part != null; part = part.getSubInstance()) {
                 if (part.getTargetChoices() == null) { continue; }
-                for (GameObject t : part.getTargetChoices()) { if (t instanceof GameEntity e) { aimed.add(entity(e)); } }
+                for (GameObject t : part.getTargetChoices()) { if (t instanceof GameEntity e) { aimed.add(TableState.target(e, me)); } }
             }
             o.put("targets", aimed);
             out.add(o);
@@ -253,24 +207,20 @@ final class SeatPlayer extends LobbyPlayerAi {
         for (; sa != null; sa = sa.getSubAbility()) { if (sa.getApi() != null) { to.add(sa.getApi().name()); } }
     }
 
-    /** Players and cards have separate id ranges, so a defender's id says which it is. */
-    private static String key(GameEntity e) { return (e instanceof Player ? "player:" : "card:") + e.getId(); }
-
     // ---- the decisions
 
-    private static final class Controller extends PlayerControllerAi {
-        private final SeatPlayer seat;
+    private static final class Controller extends RecordingController {
         private int turn = -1, plays;
         private AiPlayDecision verdict; // what Forge's AI last said about a play
         private final Map<String, Integer> usedThisTurn = new HashMap<>();
 
         Controller(Game game, Player p, SeatPlayer seat) {
             super(game, p, seat);
-            this.seat = seat;
         }
 
         @Override
         public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
+            if (imagined()) { return super.mulliganKeepHand(firstPlayer, cardsToReturn); }
             Map<String, Object> q = question("mulligan", player, Map.of("cards_to_bottom", cardsToReturn, "going_first", firstPlayer == player));
             Boolean keep = null;
             JsonObject a = seat.ask(q, player);
@@ -286,12 +236,13 @@ final class SeatPlayer extends LobbyPlayerAi {
 
         @Override
         public List<SpellAbility> chooseSpellAbilityToPlay() {
+            if (imagined()) { return super.chooseSpellAbilityToPlay(); }
             Game g = player.getGame();
             int now = g.getPhaseHandler().getTurn();
             if (now != turn) { turn = now; plays = 0; usedThisTurn.clear(); }
             if (plays >= (seat.isRemote() ? MAX_COMBO_PLAYS_PER_TURN : MAX_PLAYS_PER_TURN)) { return null; }
             List<Map<String, Object>> options = new ArrayList<>();
-            List<Play> legal = options(g, options);
+            List<Play> legal = thinking(() -> options(g, options));
             if (legal.isEmpty()) { return null; }
             Map<String, Object> q = question("play", player, Map.of("options", options));
             JsonObject a = seat.ask(q, player);
@@ -320,7 +271,9 @@ final class SeatPlayer extends LobbyPlayerAi {
                 return forge;
             }
             plays++;
-            seat.record(q, idOf(forge.get(0), legal, options));
+            int took = idOf(forge.get(0), legal, options);
+            aimedAt(options.get(took), forge.get(0)); // Forge may have aimed it anew since the options were listed
+            seat.record(q, took);
             return forge;
         }
 
@@ -366,12 +319,19 @@ final class SeatPlayer extends LobbyPlayerAi {
             o.put("card_id", sa.getHostCard().getId());
             o.put("kind", sa.isLandAbility() ? "land" : sa.isSpell() ? "spell" : "ability");
             o.put("text", describe(sa));
-            if (sa.usesTargeting() && sa.getTargets() != null) {
-                List<String> targets = new ArrayList<>();
-                for (GameObject t : sa.getTargets()) { targets.add(String.valueOf(t)); }
-                o.put("targets", targets);
-            }
+            aimedAt(o, sa);
             return o;
+        }
+
+        private static void aimedAt(Map<String, Object> option, SpellAbility sa) {
+            List<String> targets = new ArrayList<>();
+            boolean aims = false;
+            for (SpellAbility part = sa; part != null; part = part.getSubAbility()) {
+                if (!part.usesTargeting() || part.getTargets() == null) { continue; }
+                aims = true;
+                for (GameObject t : part.getTargets()) { targets.add(String.valueOf(t)); }
+            }
+            if (aims) { option.put("targets", targets); }
         }
 
         /**
@@ -428,7 +388,7 @@ final class SeatPlayer extends LobbyPlayerAi {
                     legal.add(new Play(sa, t, null));
                     Map<String, Object> o = option(legal.size(), sa);
                     o.put("targets", List.of(String.valueOf(t)));
-                    o.put("target", t instanceof SpellAbility s ? stackEntity(g, s) : entity((GameEntity) t));
+                    o.put("target", t instanceof SpellAbility s ? stackEntity(g, s) : TableState.target(t, player));
                     o.put("forge_would_play", t == forges);
                     tellMore(o, sa);
                     out.add(o);
@@ -452,7 +412,7 @@ final class SeatPlayer extends LobbyPlayerAi {
         }
 
         private void tellMore(Map<String, Object> o, SpellAbility sa) {
-            o.put("source", card(sa.getHostCard(), player));
+            o.put("source", TableState.card(sa.getHostCard(), player));
             o.put("effects", effects(sa));
             if (!sa.isLandAbility() && Boolean.FALSE.equals(o.get("forge_would_play")) && verdict != null) { o.put("forge_says", verdict.name()); }
             Integer used = usedThisTurn.get(useKey(sa));
@@ -517,15 +477,16 @@ final class SeatPlayer extends LobbyPlayerAi {
 
         @Override
         public void declareAttackers(Player attacker, Combat combat) {
+            if (imagined()) { super.declareAttackers(attacker, combat); return; }
             List<Object> can = new ArrayList<>(), whom = new ArrayList<>();
             Map<String, Card> mine = new HashMap<>();
             Map<String, GameEntity> targets = new HashMap<>();
-            for (GameEntity e : combat.getDefenders()) { targets.put(key(e), e); whom.add(entity(e)); }
+            for (GameEntity e : combat.getDefenders()) { targets.put(TableState.key(e), e); whom.add(TableState.target(e, player)); }
             for (Card c : CombatUtil.getPossibleAttackers(attacker)) {
                 List<String> legal = new ArrayList<>();
-                for (GameEntity e : combat.getDefenders()) { if (CombatUtil.canAttack(c, e)) { legal.add(key(e)); } }
+                for (GameEntity e : combat.getDefenders()) { if (CombatUtil.canAttack(c, e)) { legal.add(TableState.key(e)); } }
                 if (legal.isEmpty()) { continue; }
-                Map<String, Object> o = card(c, player);
+                Map<String, Object> o = TableState.card(c, player);
                 o.put("can_attack", legal);
                 mine.put(String.valueOf(c.getId()), c);
                 can.add(o);
@@ -557,26 +518,27 @@ final class SeatPlayer extends LobbyPlayerAi {
 
         private void recordAttacks(Map<String, Object> q, Combat combat) {
             Map<String, String> chosen = new LinkedHashMap<>();
-            for (Card c : combat.getAttackers()) { chosen.put(String.valueOf(c.getId()), key(combat.getDefenderByAttacker(c))); }
+            for (Card c : combat.getAttackers()) { chosen.put(String.valueOf(c.getId()), TableState.key(combat.getDefenderByAttacker(c))); }
             seat.record(q, chosen);
         }
 
         @Override
         public void declareBlockers(Player defender, Combat combat) {
+            if (imagined()) { super.declareBlockers(defender, combat); return; }
             List<Object> can = new ArrayList<>(), coming = new ArrayList<>();
             Map<String, Card> mine = new HashMap<>(), theirs = new HashMap<>();
             for (Card c : combat.getAttackers()) {
                 if (combat.getDefenderPlayerByAttacker(c) != defender) { continue; }
                 theirs.put(String.valueOf(c.getId()), c);
-                Map<String, Object> o = card(c, player);
-                o.put("attacking", key(combat.getDefenderByAttacker(c)));
+                Map<String, Object> o = TableState.card(c, player);
+                o.put("attacking", TableState.key(combat.getDefenderByAttacker(c)));
                 coming.add(o);
             }
             for (Card c : defender.getCreaturesInPlay()) {
                 List<String> legal = new ArrayList<>();
                 for (Card x : theirs.values()) { if (CombatUtil.canBlock(x, c, combat)) { legal.add(String.valueOf(x.getId())); } }
                 if (legal.isEmpty()) { continue; }
-                Map<String, Object> o = card(c, player);
+                Map<String, Object> o = TableState.card(c, player);
                 o.put("can_block", legal);
                 mine.put(String.valueOf(c.getId()), c);
                 can.add(o);

@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 
-from . import decks as dk
+from . import decks as dk, stack
 
 log = logging.getLogger("sync")
 STALE = 43200       # a whole collection takes minutes to read
@@ -25,8 +25,8 @@ def new_user(name, user_id=None, mine=False):
 
 
 class Sync:
-    def __init__(self, db, hour=4):
-        self.db, self.hour = db, hour
+    def __init__(self, db, hour=4, given=""):
+        self.db, self.hour, self.given = db, hour, stack.words(given)      # given: users the stack names
         self.lock, self.reading, self.editing = threading.Lock(), threading.Lock(), threading.RLock()
         self.again, self.failures = False, 0
         self.state = {"running": False, "error": None, "finished": db.get_setting("last_sync")}
@@ -77,7 +77,17 @@ class Sync:
             self.db.set_setting("users", [x for x in self.users() if x["name"].lower() != found["name"].lower()] + [u])
         return u
 
+    def in_stack(self, name):
+        return name.lower() in (n.lower() for n in self.given)
+
+    def add_given(self):
+        for name in self.given:
+            if self.user(name): continue
+            try: self.add_user(name)
+            except dk.DeckError as e: log.warning("%s from ARCHIDEKT_USERS was not added: %s", name, e)
+
     def remove_user(self, name):
+        if self.in_stack(name): raise dk.DeckError(f"{name} is in ARCHIDEKT_USERS, in the stack. Remove it there first")
         with self.editing:
             u, mine = self.user(name), self.is_me(name)
             self.db.set_setting("users", [x for x in self.users() if x["name"].lower() != name.lower()])
@@ -133,6 +143,7 @@ class Sync:
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):
+        self.add_given()
         if self.users() and not self.state["finished"]:
             self.sync()
         else:
@@ -143,6 +154,7 @@ class Sync:
             if due <= now:
                 due += dt.timedelta(days=1)
             time.sleep((due - now).total_seconds())
+            self.add_given()
             self.sync()
 
     def trigger(self):

@@ -16,6 +16,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.GZIPOutputStream;
 
 /**
@@ -29,6 +30,15 @@ public final class ReplayWriter {
             ZoneType.Graveyard, ZoneType.Exile, ZoneType.Command);
     /** Changes nobody would stop to look at; they wait for the next real step. */
     private static final Set<String> QUIET = Set.of("attacking", "blocking", "sick", "damage");
+
+    private static final Map<Game, ReplayWriter> OPEN = new ConcurrentHashMap<>();
+
+    /** The number, from 0, of the last frame written for this game; null before the first, or without a replay. */
+    static Integer lastFrame(Game game) {
+        ReplayWriter w = OPEN.get(game);
+        if (w == null) { return null; }
+        synchronized (w) { return w.closed || w.frames.isEmpty() ? null : w.frames.size() - 1; }
+    }
 
     private final Game game;
     private final Reasons reasons;
@@ -44,6 +54,8 @@ public final class ReplayWriter {
     private boolean searches;                                       // it is a resolution that searches a library
     private Map<String, Object> why;                                // the reason for the next frame, if the AI gave one
     private boolean restoring, closed;
+    private List<Map<String, Object>> events = new ArrayList<>();    // what happened since the last frame
+    private String dayNight;
     String problem;
 
     ReplayWriter(Game game, Reasons reasons) {
@@ -51,6 +63,7 @@ public final class ReplayWriter {
         this.reasons = reasons;
         this.seats = new ArrayList<>(game.getRegisteredPlayers());
         game.subscribeToEvents(this);
+        OPEN.put(game, this);
     }
 
     // ---- which steps there are
@@ -136,6 +149,81 @@ public final class ReplayWriter {
     /** A player is about to act: whatever has changed by now is settled and can be shown. */
     @Subscribe public void on(GameEventPlayerPriority e) { guard(() -> flush(null, true)); }
 
+    // ---- what happens inside a step
+
+    private void event(String what, Object... fields) {
+        guard(() -> {
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("event", what);
+            for (int i = 0; i < fields.length; i += 2) { if (fields[i + 1] != null) { o.put((String) fields[i], fields[i + 1]); } }
+            events.add(o);
+        });
+    }
+
+    /** Cards were shown to a player who could not see them, or not all together. Several viewers of one showing share an event. */
+    static void revealed(Game game, Player to, Player owner, ZoneType zone, List<Integer> cards) {
+        ReplayWriter w = OPEN.get(game);
+        if (w == null || cards.isEmpty()) { return; }
+        w.guard(() -> {
+            List<String> ids = new ArrayList<>();
+            for (int c : cards) { ids.add(String.valueOf(c)); }
+            int from = w.seats.indexOf(owner);
+            Map<String, Object> o = new LinkedHashMap<>();
+            o.put("event", "reveal");
+            o.put("seats", new ArrayList<>(List.of(w.seats.indexOf(to))));
+            if (from >= 0) { o.put("owner", from); }
+            if (zone != null) { o.put("zone", zone.name().toLowerCase()); }
+            o.put("cards", ids);
+            Map<String, Object> last = w.events.isEmpty() ? Map.of() : w.events.get(w.events.size() - 1);
+            Map<String, Object> same = new LinkedHashMap<>(last);
+            Object seen = same.put("seats", o.get("seats"));
+            if (same.equals(o) && seen instanceof List<?> l && !l.contains(w.seats.indexOf(to))) {
+                List<Object> both = new ArrayList<>(l);
+                both.add(w.seats.indexOf(to));
+                last.put("seats", both);
+            } else {
+                w.events.add(o);
+            }
+        });
+    }
+
+    private static String id(CardView c) { return c == null ? null : String.valueOf(c.getId()); }
+
+    private Integer who(PlayerView p) { int i = index(p); return i < 0 ? null : i; }
+
+    @Subscribe public void on(GameEventPlayerDamaged e) {
+        event("damage", "source", id(e.source()), "to_seat", who(e.target()), "amount", e.amount(), "combat", e.combat(), "infect", e.infect() ? true : null);
+    }
+
+    @Subscribe public void on(GameEventCardDamaged e) {
+        event("damage", "source", id(e.source()), "to_card", id(e.card()), "amount", e.amount(), "as", e.type().name().toLowerCase());
+    }
+
+    @Subscribe public void on(GameEventPlayerLivesChanged e) { event("life", "seat", who(e.player()), "from", e.oldLives(), "to", e.newLives()); }
+
+    @Subscribe public void on(GameEventCardSacrificed e) { event("sacrifice", "card", id(e.card())); }
+
+    @Subscribe public void on(GameEventFlipCoin e) {
+        if (e.startingToss()) { event("starting_player", "seat", who(e.flipper())); }
+        else { event("coin", "seat", who(e.flipper()), "result", e.heads() ? "heads" : "tails"); }
+    }
+
+    @Subscribe public void on(GameEventRollDice e) { event("dice", "sides", e.sides(), "results", new ArrayList<>(e.results())); }
+
+    @Subscribe public void on(GameEventShuffle e) { event("shuffle", "seat", who(e.player())); }
+
+    @Subscribe public void on(GameEventScry e) { event("scry", "seat", who(e.player()), "top", e.toTop(), "bottom", e.toBottom()); }
+
+    @Subscribe public void on(GameEventSurveil e) { event("surveil", "seat", who(e.player()), "top", e.toLibrary(), "graveyard", e.toGraveyard()); }
+
+    @Subscribe public void on(GameEventCardModeChosen e) { event("choice", "seat", who(e.player()), "card_name", e.cardName(), "chosen", e.mode(), "random", e.random() ? true : null); }
+
+    @Subscribe public void on(GameEventRandomLog e) { event("note", "text", e.message()); }
+
+    @Subscribe public void on(GameEventPlayerControl e) {
+        if (e.newLobbyPlayerName() != null && !e.newLobbyPlayerName().equals(e.player().getName())) { event("control", "seat", who(e.player()), "by", e.newLobbyPlayerName()); }
+    }
+
     @Subscribe public void on(GameEventSnapshotRestored e) { restoring = e.start(); }
 
     private static String count(int n) { return n == 1 ? "1 creature" : n + " creatures"; }
@@ -218,6 +306,9 @@ public final class ReplayWriter {
         if (!fresh.isEmpty()) { f.put("cards", fresh); }
         if (!changed.isEmpty()) { f.put("zones", changed); }
         if (!stats.isEmpty()) { f.put("players", stats); }
+        String time = game.isDay() ? "day" : game.isNight() ? "night" : null;
+        if (!Objects.equals(time, dayNight)) { f.put("day_night", time); dayNight = time; }
+        if (!events.isEmpty()) { f.put("events", events); events = new ArrayList<>(); }
         frames.add(GSON.toJson(f));
         zones = table;
         players = people;
@@ -283,7 +374,7 @@ public final class ReplayWriter {
                 if (!p.hasLost()) {
                     for (Card c : p.getCardsIn(z)) {
                         // The command zone also holds rules markers that no player would see as a card.
-                        if (z == ZoneType.Command && c.isImmutable() && !c.isEmblem()) { continue; }
+                        if (z == ZoneType.Command && c.isImmutable() && !c.isEmblem() && !c.getType().isDungeon()) { continue; }
                         list.add(entry(c, z, combat));
                         cards.put(String.valueOf(c.getId()), describe(c));
                     }
@@ -335,7 +426,11 @@ public final class ReplayWriter {
             for (Multiset.Entry<CounterType> k : c.getCounters().entrySet()) { n.put(k.getElement().getName(), k.getCount()); }
             o.put("counters", n);
         }
+        if (c.getType().isDungeon() && c.getCurrentRoom() != null) { o.put("room", c.getCurrentRoom()); }
         if (zone != ZoneType.Battlefield) { return o; }
+        if (c.getOwner() != c.getController()) { o.put("owner", seats.indexOf(c.getOwner())); }
+        Map<String, Object> chosen = TableState.chosen(c);
+        if (!chosen.isEmpty()) { o.put("chosen", chosen); }
         if (c.isTapped()) { o.put("tapped", true); }
         if (c.isCreature()) {
             o.put("pt", c.getNetPower() + "/" + c.getNetToughness());
@@ -364,6 +459,18 @@ public final class ReplayWriter {
             for (Map.Entry<Card, Integer> e : p.getCommanderDamage()) { dmg.merge(e.getKey().getName(), e.getValue(), Integer::sum); }
             o.put("commander_damage", dmg);
             o.put("lost", p.hasLost());
+            // Kept in every frame's comparison, so that losing one of them shows as an empty value.
+            Map<String, Object> standing = TableState.standing(p);
+            o.put("counters", standing.getOrDefault("counters", Map.of()));
+            for (String s : List.of("monarch", "initiative", "city_blessing")) { o.put(s, standing.containsKey(s)); }
+            o.put("speed", p.getSpeed());
+            o.put("ring_tempted", p.getNumRingTemptedYou());
+            Map<String, Integer> casts = new TreeMap<>();
+            for (Card c : p.getCommanders()) { if (p.getCommanderCast(c) > 0) { casts.put(c.getName(), p.getCommanderCast(c)); } }
+            o.put("commander_casts", casts);
+            List<String> phased = new ArrayList<>();
+            for (Card c : TableState.phasedOut(p)) { phased.add(String.valueOf(c.getId())); }
+            o.put("phased_out", phased);
             out.put(String.valueOf(i), o);
         }
         return out;
@@ -380,6 +487,7 @@ public final class ReplayWriter {
                 now("end", -1, winner.isEmpty() ? "The game ends without a winner" : winner + " wins", List.of());
             });
             closed = true;
+            OPEN.remove(game);
             all = new ArrayList<>(frames);
         }
         if (problem != null || all.isEmpty()) { return; }
