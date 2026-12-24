@@ -29,7 +29,14 @@ from .matches import unique
 
 log = logging.getLogger("library")
 
-VERSION = 1
+VERSION = 2
+REPLAYS = """
+CREATE TABLE replays(              -- the whole match as nobody at the table saw it, with every hand and library. Never for training a player
+  match_id TEXT PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+  frames INTEGER NOT NULL,
+  data BLOB NOT NULL               -- gzipped text, engine/docs/replay-format.md
+);
+"""
 SCHEMA = """
 CREATE TABLE matches(
   id TEXT PRIMARY KEY,             -- forge:<game>-<seed>, forge-record:<key>, video:<id>, mage:<id>
@@ -211,8 +218,8 @@ class Library:
         have = self.con.execute("PRAGMA user_version").fetchone()[0]
         if have > VERSION:
             raise RuntimeError(f"{path} was written by a newer version of the app")
-        if have < 1:
-            self.con.executescript(f"BEGIN;{SCHEMA}PRAGMA user_version=1;COMMIT;")
+        if have < VERSION:      # version 1 had no replays
+            self.con.executescript(f"BEGIN;{'' if have else SCHEMA}{REPLAYS}PRAGMA user_version={VERSION};COMMIT;")
 
     def all(self, sql, *args):
         with self.lock:
@@ -280,7 +287,7 @@ class Library:
         """Brings in whatever is new. Each part stands alone, so one that fails does not hold back the others."""
         with self.passing:
             problems = []
-            for part in (self.playtests, self.videos, self.mage, self.records, self.judge, self.cards):
+            for part in (self.playtests, self.replays, self.videos, self.mage, self.records, self.judge, self.cards):
                 try:
                     part()
                 except (httpx.HTTPError, dk.DeckError) as e:      # another service is away: the next pass tries again
@@ -339,6 +346,21 @@ class Library:
                    "turns": result.get("turns"), "finished": int(not result.get("timed_out")), "timed_out": int(bool(result.get("timed_out"))),
                    "duration_s": result.get("duration_s"), "fingerprint": digest([s["dck"] for s in spec], [s["ai"] for s in spec], g["seed"]),
                    "note": g["note"], "stamp": str(g["seed"]), "record_key": result.get("record")}, seats, decks=decks)
+
+    def replays(self):
+        """The files that the app plays back, before a deleted playtest takes them along."""
+        have = {p.name.removesuffix(".jsonl.gz"): p for p in self.matches.replays.glob("*.jsonl.gz")}
+        for m in self.all("SELECT id FROM matches WHERE id LIKE 'forge:%' AND NOT EXISTS(SELECT 1 FROM replays WHERE match_id=id)"):
+            path = have.get(m["id"].removeprefix("forge:"))
+            try:
+                if path:
+                    raw = path.read_bytes()
+                    with self.lock:
+                        self._insert("replays", {"match_id": m["id"], "frames": len(lines(raw)) - 1, "data": raw})
+            except (OSError, EOFError, ValueError) as e:
+                if path not in self.asked:
+                    log.warning("skipping replay %s: %r", path.name, e)
+                    self.asked.add(path)
 
     def _files(self, source, files, stamp, read):
         """Reads new and changed files, and forgets the matches whose file is gone."""
@@ -447,7 +469,7 @@ class Library:
             cards = [{"name": n, "qty": 1, "commander": True} for n in s.get("commander") or []]
             cards += [{"name": n, "qty": q, "commander": False} for n, q in (s.get("decklist") or {}).items()]
             decks.append({"hash": dk.snapshot_hash(cards), "name": s.get("deck") or "", "source": "record", "cards": cards})
-            seats.append({"name": s["name"], "player": s["player"], "player_kind": "ai", "deck": decks[-1]["hash"],
+            seats.append({"name": s["name"], "player": s.get("ai") or s["player"], "player_kind": "ai", "deck": decks[-1]["hash"],
                           "commander": json.dumps(s.get("commander") or [], ensure_ascii=False)})
         for s, n in zip(seats, unique([d["name"] or s["name"] for d, s in zip(decks, seats)])):
             s["record_name"], s["name"] = s["name"], n
@@ -516,7 +538,8 @@ class Library:
 
     def view(self):
         sources = self.all("SELECT m.source, COUNT(*) matches, SUM(r.match_id IS NOT NULL) recorded, COALESCE(SUM(r.steps),0) steps,"
-                           " COALESCE(SUM(r.real_steps),0) real_steps, SUM(j.score IS NOT NULL) judged FROM matches m"
+                           " COALESCE(SUM(r.real_steps),0) real_steps, SUM(j.score IS NOT NULL) judged,"
+                           " SUM(EXISTS(SELECT 1 FROM replays p WHERE p.match_id=m.id)) replays FROM matches m"
                            " LEFT JOIN records r ON r.match_id=m.id LEFT JOIN judgements j ON j.match_id=m.id GROUP BY m.source")
         return {"sources": sources, "error": self.error,
                 "decks": self.one("SELECT COUNT(*) n FROM decks")["n"], "cards": self.one("SELECT COUNT(*) n FROM cards")["n"],
