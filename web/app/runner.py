@@ -64,12 +64,30 @@ def engine_id(game):
     return f"{game['id']}-{game['seed']}"
 
 
+def deal(rng, pool, games):
+    """Three opponents a game. Nobody plays twice before everyone has played once."""
+    out, bag = [], []
+    for _ in range(games):
+        if len(bag) < 3:
+            left = [p["deck_id"] for p in bag]
+            rest = [p for p in pool if p["deck_id"] not in left]
+            rng.shuffle(rest)
+            bag += rest
+        out.append(bag[:3])
+        bag = bag[3:]
+    return out
+
+
+POOL = 60           # most different opponents in one run
+REFRESH = 30 * 86400        # how long an EDHREC average is kept
+
+
 class Runner:
     def __init__(self, db, engine, timeout_s=900, matches=None):
         self.db, self.engine, self.timeout_s, self.matches = db, engine, timeout_s, matches
         self.wake = threading.Event()
         self.checked = {}      # snapshot -> (renames, unsupported)
-        self.popular = None
+        self.popular = self.changers = None
 
     def start(self):
         threading.Thread(target=self._loop, args=(self._prepare_next, 2), daemon=True).start()
@@ -130,14 +148,16 @@ class Runner:
             raise dk.DeckError("Forge does not have these cards: " + ", ".join(missing))
         note = "Replaced with basic lands: " + ", ".join(missing) if missing else None
         hero_seat = {"deck_id": hero["id"], "name": hero["name"], "snapshot": run["snapshot"],
+                     "bracket": hero["my_bracket"] or hero["bracket"] or dk.estimate_bracket(self.db.cards(run["snapshot"])),
                      "ai": run["ai"], "dck": dck}
 
         spec = json.loads(run["opponents"])
         pool = self.random_pool(rng, spec.get("bracket"), hero, run) if spec["mode"] == "random" else None
         chosen = [self.opponent_seat(i, run) for i in spec["deck_ids"]] if pool is None else None
 
+        dealt = deal(rng, pool, run["games"]) if pool else None
         for idx in range(run["games"]):
-            others = list(chosen) if chosen else rng.sample(pool, 3)
+            others = list(chosen) if chosen else dealt[idx]
             position = idx % 4       # every seat equally often, so turn order evens out
             seats = others[:position] + [hero_seat] + others[position:]
             self.db.run("INSERT INTO games(run_id,idx,seed,hero,seats,status) VALUES(?,?,?,?,?,'waiting')",
@@ -158,34 +178,65 @@ class Runner:
         if missing and not run["substitute"]:
             raise dk.DeckError(f"Forge does not have these cards of {deck['name']}: " + ", ".join(missing))
         return {"deck_id": deck["id"], "name": deck["name"], "snapshot": deck["snapshot"],
+                "bracket": deck["my_bracket"] or deck["bracket"] or dk.estimate_bracket(self.db.cards(deck["snapshot"])),
                 "ai": run["opponent_ai"], "dck": dck}
 
     def random_pool(self, rng, bracket, hero, run):
-        """Up to 12 EDHREC average decks at one bracket, never with the tested deck's commander."""
+        """EDHREC average decks at one bracket: enough for three new ones a game, the least played by this deck first,
+        and never with its own commander."""
         if not self.popular or time.time() - self.popular[0] > 86400:
             self.popular = (time.time(), dk.edhrec_popular())
+        if bracket and bracket <= 3 and (not self.changers or time.time() - self.changers[0] > 86400):
+            self.changers = (time.time(), dk.game_changers())
         own = {dk.edhrec_slug(c["name"]) for c in self.db.cards(run["snapshot"]) if c["commander"]}
+        level = bracket or "any"
+        met = {r["source_id"]: r["n"] for r in self.db.all(
+            "SELECT d.source_id, COUNT(*) n FROM games g JOIN runs r ON r.id=g.run_id, json_each(g.seats) s"
+            " JOIN decks d ON d.id=json_extract(s.value,'$.deck_id') WHERE r.deck_id=? AND d.source='edhrec' GROUP BY d.id", hero["id"])}
+        known = self.db.get_setting("edhrec_known", {})     # what each lookup gave: [time, deck id, or 0 when it is no use]
         slugs = [s for s in self.popular[1] if s not in own]
         rng.shuffle(slugs)
-        size = 3 if run["games"] == 1 else min(12, max(6, run["games"] // 4))
-        pool, last_error = [], None
-        for slug in slugs[:size * 3]:
-            if len(pool) == size:
+
+        def played(slug):
+            deck = self.db.one("SELECT source_id FROM decks WHERE id=?", known.get(f"{slug}/{level}", [0, 0])[1])
+            return met.get(deck["source_id"] if deck else f"{slug}/{level}", 0)
+        slugs.sort(key=played)
+        size = min(POOL, 3 * run["games"])
+        pool, last_error, unreachable, until = {}, None, 0, time.time() + 240
+        for slug in slugs:
+            if len(pool) == size or unreachable == 3 or (len(pool) >= 3 and time.time() > until):
                 break
-            source_id = f"{slug}/{bracket or 'any'}"
-            row = self.db.one("SELECT id FROM decks WHERE source='edhrec' AND source_id=?", source_id)
+            if not self.db.one("SELECT 1 FROM runs WHERE id=? AND status='preparing'", run["id"]):
+                break
+            key = f"{slug}/{level}"
             try:
-                if row:
-                    deck_id = row["id"]
-                else:
-                    deck_id = self.db.save_deck(dk.edhrec_deck(slug, bracket), "edhrec")
-                    time.sleep(0.5)
-                pool.append(self.opponent_seat(deck_id, run))
+                if time.time() - known.get(key, [0])[0] > REFRESH:
+                    self.db.run("UPDATE runs SET note=? WHERE id=? AND status='preparing'",
+                                f"Finding opponents, {len(pool)} of {size}", run["id"])
+                    known[key] = [time.time(), self.fetch_average(slug, bracket)]
+                    self.db.set_setting("edhrec_known", known)
+                    unreachable = 0
+                    time.sleep(0.3)
+                deck_id = known[key][1]
+                if deck_id:
+                    pool[deck_id] = self.opponent_seat(deck_id, run)
             except dk.DeckError as e:
                 last_error = e
+                unreachable += key not in known
         if len(pool) < 3:
-            raise dk.DeckError(f"Could not find three playable EDHREC opponents. Last problem: {last_error}")
-        return pool
+            raise dk.DeckError("Could not find three playable EDHREC opponents" + (f". Last problem: {last_error}" if last_error else ""))
+        return list(pool.values())
+
+    def fetch_average(self, slug, bracket):
+        """The id of the stored deck, or 0 when EDHREC has none that suits the bracket."""
+        try:
+            deck = dk.edhrec_deck(slug, bracket)
+        except dk.Missing:
+            return 0
+        if not dk.fits_bracket(deck, bracket, self.changers[1] if self.changers else set()):
+            return 0
+        old = self.db.one("SELECT kind FROM decks WHERE source='edhrec' AND source_id=? AND archived=0", deck["source_id"])
+        return self.db.save_deck(deck, old["kind"] if old else "pool")
 
     # ----- playing
 

@@ -75,7 +75,7 @@ def test_sync_filters_strangers_and_archives(monkeypatch):
                       {"id": 2, "updatedAt": "a", "deckFormat": 3, "owner": {"username": "stranger"}},
                       {"id": 3, "updatedAt": "a", "deckFormat": 1, "owner": {"username": "me"}}]}
 
-    def fake(url, what, params=None):
+    def fake(url, what, params=None, attempts=3):
         if "/v3/" in url:
             return {"results": pages["list"], "next": None}
         i = int(url.rstrip("/").split("/")[-1])
@@ -102,7 +102,7 @@ def test_run_rotates_seats_and_counts(web):
     r = wait(web, run["id"])
     assert r["status"] == "done" and r["finished"] == 12
     assert [g["hero"] for g in r["game_list"]] == [0, 1, 2, 3] * 3
-    assert all(g["seats"][g["hero"]] == {"name": "Deck 0", "ai": "heuristic"} for g in r["game_list"])
+    assert all(g["seats"][g["hero"]] == {"name": "Deck 0", "ai": "heuristic", "bracket": None} for g in r["game_list"])
     d = web.get(f"/api/decks/{ids[0]}").json()
     assert d["stats"]["games"] + d["stats"]["timed_out"] == 12
     assert "Fake game" in web.get(f"/api/games/{r['game_list'][0]['id']}/log").text
@@ -185,7 +185,7 @@ def claude(web, monkeypatch):
     monkeypatch.setattr(dk, "lookup_cards", lambda names: [])
     main.db.save_cards([info("Hylda of the Icy Crown", colors="WU", type="Creature", type_line="Legendary Creature"), info("Sol Ring"),
                         info("Island", type="Land", type_line="Basic Land - Island"), info("Mind Stone"), info("Goblin", colors="R"), info("Front // Back")])
-    main.db.run("INSERT OR REPLACE INTO collection VALUES('Mind Stone', 2)")
+    main.db.run("INSERT OR REPLACE INTO owned VALUES('Mind Stone', 'me', 2)")
     fake_claude.REQUESTS.clear()
     yield fake_claude
     api.shutdown()
@@ -296,3 +296,144 @@ def test_results_by_player():
     games = [game("mine", 0, 5), game("mine", 1, 5), game("good", 0, 1)]
     assert [(p["ai"], p["games"], p["wins"]) for p in by_players(games)] == [("mine", 2, 1), ("good", 1, 1)]
     assert stand_ins(games) == [{"ai": "mine", "share": 0.5, "problem": "late"}]
+
+
+def entry(i, owner, **kw):
+    return {"id": i, "name": f"D{i}", "updatedAt": "a", "deckFormat": 3, "owner": {"username": owner, "id": 9}, **kw}
+
+
+def test_archidekt_users(web, monkeypatch):
+    lists = {"me": [entry(4, "me")], "ana": [entry(21, "Ana"), entry(22, "Ana"), entry(23, "Ana")]}
+    pages = []
+
+    def fake(url, what, params=None, attempts=3):
+        params = params or {}
+        if url.endswith("/api/users/"):
+            return {"results": [{"id": 9, "username": "Ana"}] if params["username"].lower() == "ana" else []}
+        if "/v3/" in url:
+            return {"results": lists[params["ownerUsername"].lower()], "next": None}
+        if "/collection/" in url:
+            pages.append(url)
+            card = {"uid": "u", "oracleCard": {"name": "Rhystic Study", "types": ["Enchantment"]}}
+            return {"count": 2, "next": params["page"] == 1, "results": [{"quantity": 1, "card": card}]}
+        i = int(url.rstrip("/").split("/")[-1])
+        return {"id": i, "name": f"D{i}", "updatedAt": "a", "owner": {"username": "Ana" if 20 < i < 30 else "me"}, "categories": [],
+                "cards": [{"quantity": 1, "categories": ["Commander"], "card": {"uid": None, "oracleCard": {"name": "Boss", "types": ["Creature"]}}}]}
+    monkeypatch.setattr(dk, "fetch_json", fake)
+    monkeypatch.setattr("app.sync.time.sleep", lambda s: None)
+    monkeypatch.setattr(main.sync, "trigger", main.sync.sync)
+    path = "/api/archidekt/users/Ana"
+
+    def until(check):
+        for _ in range(200):
+            if check():
+                return True
+            threading.Event().wait(.02)
+
+    def decks():
+        return sorted(d["name"] for d in web.get("/api/decks").json() if d["owner"] == "Ana")
+    assert web.post("/api/archidekt/users", json={"username": "nobody"}).status_code == 400
+    assert web.post("/api/archidekt/users", json={"username": "https://archidekt.com/u/ana"}).json() == {"name": "Ana", "me": False}
+    assert web.post("/api/archidekt/users", json={"username": "ana"}).status_code == 400 and decks() == []
+    offer = web.get(path + "/decks").json()
+    assert [(d["name"], d["picked"]) for d in offer["decks"]] == [("D21", False), ("D22", False), ("D23", False)] and not offer["follow"]
+
+    web.put(path, json={"picks": ["21", "22"]})
+    assert until(lambda: decks() == ["D21", "D22"]), decks()
+    deck = next(d for d in web.get("/api/decks").json() if d["name"] == "D22")
+    assert deck["kind"] == "other"
+    web.delete(f"/api/decks/{deck['id']}")          # removed by hand: stays away
+    lists["ana"].append(entry(24, "Ana"))
+    main.sync.sync()
+    assert until(lambda: decks() == ["D21"]), decks()
+    web.put(path, json={"follow": True})            # only decks that appear later
+    lists["ana"].append(entry(25, "Ana"))
+    main.sync.sync()
+    assert until(lambda: decks() == ["D21", "D25"]), decks()
+
+    web.put(path, json={"collection": True})
+    both = [{"user": "Ana", "qty": 2}, {"user": "me", "qty": 2}]
+    assert until(lambda: main.db.owners("Rhystic Study") == both)
+    assert web.get("/api/card?name=Rhystic Study").json()["owners"] == both
+    web.put(path, json={"collection": False})
+    assert main.db.owners("Rhystic Study") == both[1:]
+    assert web.delete(path).status_code == 200 and decks() == []
+    assert [u["name"] for u in web.get("/api/archidekt/users").json()] == ["me"]
+
+
+def test_collection_failure_is_kept_and_tried_again(web, monkeypatch):
+    calls, timers = [], []
+
+    def broken(user_id, progress):
+        calls.append(user_id)
+        raise dk.DeckError("Archidekt is down")
+    monkeypatch.setattr(dk, "archidekt_collection", broken)
+    monkeypatch.setattr("app.sync.threading.Timer", lambda s, f: timers.append(s) or threading.Thread(target=lambda: None))
+    main.db.run("INSERT OR REPLACE INTO owned VALUES('Opt','me',3)")
+    main.sync.edit("me", lambda u: u.update(id=5, collection=True, collected=None))
+    main.sync.sync_collection(["me"])
+    u = web.get("/api/archidekt/users").json()[0]
+    assert u["collection_error"] == "Archidekt is down" and main.db.owned("Opt") == 3 and timers == [300] and calls == [5]
+    monkeypatch.setattr(dk, "archidekt_collection", lambda i, p: ({"Opt": 1}, []))
+    main.sync.sync_collection()
+    assert web.get("/api/archidekt/users").json()[0]["collection_error"] is None and main.db.owned("Opt") == 1
+
+
+def test_old_database_keeps_its_collection(tmp_path):
+    import sqlite3
+    from app.db import DB
+    con = sqlite3.connect(tmp_path / "old.db")
+    con.executescript("CREATE TABLE collection(name TEXT PRIMARY KEY COLLATE NOCASE, qty INTEGER NOT NULL); INSERT INTO collection VALUES('Opt',2);"
+                      "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT); INSERT INTO settings VALUES('username','\"me\"');")
+    con.close()
+    for _ in range(2):
+        db = DB(tmp_path / "old.db")
+        assert db.owned("opt") == 2 and db.owners("Opt") == [{"user": "me", "qty": 2}]
+
+
+def test_random_opponents_differ_and_fit_the_bracket(web, monkeypatch):
+    asked = []
+
+    def average(slug, bracket=None):
+        asked.append(slug)
+        n = int(slug[1:])
+        if n == 1:
+            raise dk.Missing("none")
+        cards = [{"name": slug, "qty": 1, "commander": True, "type": "Creature", "colors": "U"},
+                 {"name": "Rhystic Study" if n == 2 else "Opt", "qty": 1, "commander": False, "type": "Other", "colors": ""},
+                 {"name": "Island", "qty": 98, "commander": False, "type": "Land", "colors": ""}]
+        return dk.finish({"source": "edhrec", "source_id": f"{slug}/{bracket}", "name": slug, "samples": 5 if n == 3 else 500,
+                          "owner": "EDHREC average", "art": None, "bracket": bracket, "updated": None}, cards)
+    monkeypatch.setattr(dk, "edhrec_popular", lambda: [f"c{n}" for n in range(1, 20)])
+    monkeypatch.setattr(dk, "game_changers", lambda: {"Rhystic Study"})
+    monkeypatch.setattr(dk, "edhrec_deck", average)
+    monkeypatch.setattr(main.runner, "popular", None)
+    monkeypatch.setattr("app.runner.time.sleep", lambda s: None)
+    hero = add(web, "Random hero")
+    body = {"deck_id": hero, "games": 4, "bracket": 2, "ai": "mc", "opponent_ai": "mc"}
+
+    def rivals():
+        r = web.post("/api/runs", json=body).json()["id"]
+        for _ in range(400):
+            run = web.get(f"/api/runs/{r}").json()
+            if run["status"] not in ("preparing", "running"):
+                break
+            main.runner.wake.set()
+            threading.Event().wait(.02)
+        assert run["status"] == "done", run
+        assert run["note"] is None
+        return [s for g in run["game_list"] for i, s in enumerate(g["seats"]) if i != g["hero"]]
+    first = rivals()
+    names = [s["name"] for s in first]
+    assert len(set(names)) == 12 and not {"c1", "c2", "c3"} & set(names) and {s["bracket"] for s in first} == {2}
+    second = [s["name"] for s in rivals()]
+    assert len(set(second) - set(names)) == 4 and len(asked) == len(set(asked)) == 19      # the four not met yet, nothing fetched twice
+    assert not [d for d in web.get("/api/decks").json() if d["name"] in names]
+
+
+def test_own_bracket(web, monkeypatch):
+    monkeypatch.setattr(dk, "lookup_cards", lambda names: [])
+    deck = add(web, "Bracketed")
+    assert web.put(f"/api/decks/{deck}/bracket", json={"bracket": 4}).status_code == 200
+    assert web.get(f"/api/decks/{deck}").json()["my_bracket"] == 4
+    assert web.put(f"/api/decks/{deck}/bracket", json={"bracket": 9}).status_code == 422

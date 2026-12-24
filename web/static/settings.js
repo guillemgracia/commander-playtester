@@ -54,7 +54,6 @@ async function drawSettings() {
   const check = (name, label) => h('label', {class: 'check wide'}, h('input', {id: 'set-' + name, name, type: 'checkbox', checked: c[name]}), label);
   const select = (name, label, options, hint) => h('label', {class: 'wide'}, label, h('select', {id: 'set-' + name, name}, ...options.map(([v, t]) => h('option', {value: v, selected: v === c[name]}, t))), hint && h('small', {}, hint));
   const note = h('p', {class: 'small', role: 'status'}), go = h('button', {}, 'Save settings');
-  const user = h('input', {id: 'set-username', value: status.username || '', autocomplete: 'off'});
   const pickers = Object.fromEntries(ai.tasks.map(t => [t.id, aiPicker(ai, t)]));
   const address = h('input', {id: 'set-custom_url', value: ai.custom_url, placeholder: 'http://host.docker.internal:11434/v1', autocomplete: 'off', autocapitalize: 'off'});
   const form = h('form', {onsubmit: async e => {
@@ -71,7 +70,6 @@ async function drawSettings() {
       await api('/videos/config', 'PUT', body);
       await api('/llm', 'PUT', {keys, tasks, custom_url: address.value});
       for (const k in MODEL_LISTS) delete MODEL_LISTS[k];
-      if (user.value.trim() && user.value.trim() !== status.username) await api('/settings', 'PUT', {username: user.value.trim()});
       await refresh(true);
       await drawSettings();
       const said = $('#set-note'); if (said) said.textContent = open ? 'Saved. The AI model is unchanged: pick the vendor again and choose its model.' : 'Saved';
@@ -101,12 +99,11 @@ async function drawSettings() {
       check('github_upload', 'Upload finished games'),
       input('github_repo', 'Repository', {required: true, pattern: '[\\w.\\-]+/[\\w.\\-]+'}), input('github_branch', 'Branch', {required: true}),
       secretField(c, 'github_token', 'GitHub token', [link('https://github.com/settings/personal-access-tokens/new', 'Create a fine-grained token'), ' for this repository only, with Contents set to read and write.']))),
-    h('section', {}, h('h3', {}, 'Archidekt'), h('div', {class: 'form'}, h('label', {}, 'Username', user))),
     h('div', {class: 'save row'}, go, note));
   note.id = 'set-note';
-  $('#main').replaceChildren(h('div', {class: 'set'}, h('h2', {}, 'Settings'), h('section', {id: 'videos'}), form));
+  $('#main').replaceChildren(h('div', {class: 'set'}, h('h2', {}, 'Settings'), h('section', {id: 'users'}), h('section', {id: 'videos'}), form));
   videosDrawn = '';
-  await drawVideos();
+  await Promise.all([drawUsers(true), drawVideos()]);
 }
 
 async function drawVideos() {
@@ -154,6 +151,6 @@ function showUpload() {
 }
 
 // Redrawn only on arrival and after a save, so half-typed settings survive.
-PAGES['#/settings'] = {draw: () => $('.set') ? drawVideos() : drawSettings()};
+PAGES['#/settings'] = {draw: () => $('.set') ? Promise.all([drawUsers(), drawVideos()]) : drawSettings()};
 const mark = () => { const a = $('#settings'); location.hash === '#/settings' ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); };
 addEventListener('hashchange', mark); mark();

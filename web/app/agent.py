@@ -98,8 +98,14 @@ DOING = {"view_deck": "Reading the deck", "playtest_results": "Checking playtest
          "edhrec_recommendations": "Checking EDHREC", "look_up_cards": "Looking up cards", "search_all_cards": "Searching cards",
          "suggest_changes": "Writing suggestions", "list_suggestions": "Reading suggestions", "withdraw_suggestions": "Updating suggestions"}
 
-def owns(n):
-    return "ownership unknown until the collection syncs" if n is None else f"owns {n}" if n else "not owned"
+def owns(db, name):
+    n = db.owned(name)
+    if not n:
+        return "ownership unknown until the collection syncs" if n is None else "not owned"
+    owners, me = db.owners(name), (db.get_setting("username") or "").lower()
+    if [o["user"].lower() for o in owners] == [me]:
+        return f"owns {n}"
+    return "in the collections of " + ", ".join(f"{'the person' if o['user'].lower() == me else o['user']} ({o['qty']})" for o in owners)
 
 
 class ToolBox:
@@ -135,7 +141,7 @@ class ToolBox:
             bits.append(f"{info['power']}/{info['toughness']}")
         bits.append(f"{info['price']:.2f} EUR" if info["price"] else "price unknown")
         n = self.db.owned(info["name"])
-        bits.append(owns(n))
+        bits.append(owns(self.db, info["name"]))
         where = (used or {}).get(info["name"].lower())
         if n and where and info["name"] not in dk.BASICS.values():
             bits.append("in use in: " + ", ".join(where))
@@ -156,7 +162,7 @@ class ToolBox:
     def view_deck(self, _):
         d, cards = self.deck, self.cards()
         facts = self.know([c["name"] for c in cards])
-        out = [f"Deck: {d['name']}", f"Bracket: {d['bracket'] or 'not set'} (Game Changers alone imply at least {dk.estimate_bracket(cards) or 'unknown'})",
+        out = [f"Deck: {d['name']}", f"Bracket: {d['my_bracket'] or d['bracket'] or 'not set'} (Game Changers alone imply at least {dk.estimate_bracket(cards) or 'unknown'})",
                f"Theorycrafted: {'yes' if d['theorycrafted'] else 'no'}", f"Color identity: {''.join(sorted(self.identity())) or 'colorless'}",
                *("Problem: " + p for p in dk.problems(cards))]
         groups = {}
@@ -223,7 +229,7 @@ class ToolBox:
             return "EDHREC has no recommendations for this commander."
         return "Not in the deck yet:\n" + "\n".join(
             f"{r['name']} | {r['list']} | synergy {r['synergy']} | in {round((r['share'] or 0) * 100)}% of decks | "
-            + owns(self.db.owned(r["name"])) for r in rows[:150])
+            + owns(self.db, r["name"]) for r in rows[:150])
 
     def look_up_cards(self, q):
         used, facts = self.used_in(), self.know(q.names)

@@ -1,4 +1,12 @@
-"""Keeps the person's Archidekt decks mirrored: daily, and on demand."""
+"""Mirrors the decks and collections of the chosen Archidekt users: daily, and on demand.
+
+The setting "users" holds them in order. The one named by the setting "username" is the person using the app: those
+decks are "mine", the ones of other users are "other".
+  name, id      as on Archidekt
+  collection    whether the collection is read
+  follow        whether decks that appear later are picked by themselves
+  picks, seen   ids of the decks to mirror, and of every deck ever listed
+"""
 import datetime as dt
 import logging
 import threading
@@ -7,21 +15,125 @@ import time
 from . import decks as dk
 
 log = logging.getLogger("sync")
+STALE = 43200       # a whole collection takes minutes to read
+RETRIES = (300, 1800, 7200)
+
+
+def new_user(name, user_id=None, mine=False):
+    return {"name": name, "id": user_id, "collection": mine, "follow": mine, "picks": [], "seen": [],
+            "collected": None, "error": None, "collection_error": None}
 
 
 class Sync:
     def __init__(self, db, hour=4):
         self.db, self.hour = db, hour
-        self.lock = threading.Lock()
+        self.lock, self.reading, self.editing = threading.Lock(), threading.Lock(), threading.RLock()
+        self.again, self.failures = False, 0
         self.state = {"running": False, "error": None, "finished": db.get_setting("last_sync")}
-        self.collection = {"running": False, "error": None, "finished": db.get_setting("last_collection"),
-                           "done": 0, "total": 0}
+        self.collection = {"running": False, "user": None, "error": None, "done": 0, "total": 0}
+
+    # ----- the users
+
+    def users(self):
+        users = self.db.get_setting("users")
+        if users is None:       # until 2026-12 there was one user
+            name = self.db.get_setting("username")
+            users = [new_user(name, self.db.get_setting("user_id"), True)] if name else []
+            for u in users:
+                u["collected"] = self.db.get_setting("last_collection")
+        return users
+
+    def user(self, name):
+        return next((u for u in self.users() if u["name"].lower() == name.lower()), None)
+
+    def is_me(self, name):
+        return name.lower() == (self.db.get_setting("username") or "").lower()
+
+    def edit(self, name, change):
+        """Runs change(user) on the stored user. Nothing happens if it was removed meanwhile."""
+        with self.editing:
+            users = self.users()
+            for u in users:
+                if u["name"].lower() == name.lower():
+                    change(u)
+            self.db.set_setting("users", users)
+
+    def add_user(self, text):
+        """Adds the user behind a name or link. The first one is the person using the app."""
+        found = dk.archidekt_user(text)
+        with self.editing:
+            if self.user(found["name"]):
+                raise dk.DeckError(f"{found['name']} is already in the list")
+            mine = not self.db.get_setting("username")
+            if mine:
+                self.db.set_setting("username", found["name"])
+            u = new_user(found["name"], found["id"], mine)
+            # decks added by link before
+            u["picks"] = [d["source_id"] for d in self.db.all(
+                "SELECT source_id FROM decks WHERE source='archidekt' AND archived=0 AND owner=? COLLATE NOCASE", found["name"])]
+            if mine:
+                self.db.run("UPDATE decks SET kind='mine' WHERE source='archidekt' AND archived=0 AND owner=? COLLATE NOCASE", found["name"])
+            self.link(u["picks"])
+            self.db.set_setting("users", [x for x in self.users() if x["name"].lower() != found["name"].lower()] + [u])
+        return u
+
+    def remove_user(self, name):
+        with self.editing:
+            u, mine = self.user(name), self.is_me(name)
+            self.db.set_setting("users", [x for x in self.users() if x["name"].lower() != name.lower()])
+            for d in self.decks_of(u, mine):
+                self.db.run("UPDATE decks SET archived=1 WHERE id=?", d["id"])
+            self.unlink([*u["picks"], *u["seen"]])
+            self.db.run("DELETE FROM owned WHERE user=?", u["name"])
+            if mine:
+                self.db.set_setting("username", None)
+
+    def link(self, ids):
+        """Decks added by link: Archidekt's list lacks the unlisted ones, so they stay until removed."""
+        self.db.set_setting("linked", sorted({*self.db.get_setting("linked", []), *ids}))
+
+    def unlink(self, ids):
+        self.db.set_setting("linked", [i for i in self.db.get_setting("linked", []) if i not in set(ids)])
+
+    def pick(self, deck_id, owner):
+        """A deck of a known user was added by link."""
+        if self.user(owner or ""):
+            self.edit(owner, lambda u: u.update(picks=[*{*u["picks"], deck_id}]))
+            self.link([deck_id])
+
+    def drop(self, deck_id):
+        """A deck was removed by hand: it must not come back with the next sync."""
+        self.unlink([deck_id])
+        for u in self.users():
+            if deck_id in u["picks"]:
+                self.edit(u["name"], lambda u: u.update(picks=[i for i in u["picks"] if i != deck_id],
+                                                        seen=[*{*u["seen"], deck_id}]))
+
+    def choose(self, name, picks):
+        """The person's own choice of decks."""
+        def change(u):
+            held = {d["source_id"] for d in self.decks_of(u, self.is_me(name))}
+            self.unlink({*u["picks"], *u["seen"], *held} - set(picks))
+            u["seen"] = [*{*u["seen"], *u["picks"], *picks}]
+            u["picks"] = picks
+        self.edit(name, change)
+
+    def decks_of(self, u, mine):
+        if not mine:
+            return self.db.all("SELECT * FROM decks WHERE source='archidekt' AND kind='other' AND archived=0"
+                               " AND owner=? COLLATE NOCASE", u["name"])
+        others = {x["name"].lower() for x in self.users() if x["name"].lower() != u["name"].lower()}
+        linked = set(self.db.get_setting("linked", []))
+        return [d for d in self.db.all("SELECT * FROM decks WHERE source='archidekt' AND kind='mine' AND archived=0")
+                if (d["owner"] or "").lower() not in others or d["source_id"] in linked]
+
+    # ----- when to sync
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
 
     def _loop(self):
-        if self.db.get_setting("username") and not self.state["finished"]:
+        if self.users() and not self.state["finished"]:
             self.sync()
         else:
             self.sync_collection()      # a restart may have cut the last one short
@@ -36,80 +148,133 @@ class Sync:
     def trigger(self):
         threading.Thread(target=self.sync, daemon=True).start()
 
-    def sync(self):
-        username = self.db.get_setting("username")
-        if not username or not self.lock.acquire(blocking=False):
-            return
-        self.state.update(running=True, error=None)
-        try:
-            errors = self._pull(username)
-            threading.Thread(target=self.sync_collection, daemon=True).start()
-            self.state["finished"] = time.time()
-            self.db.set_setting("last_sync", self.state["finished"])
-            if errors:
-                self.state["error"] = f"{len(errors)} deck(s) could not be read. {errors[0]}"
-        except dk.DeckError as e:
-            self.state["error"] = str(e)
-        except Exception as e:
-            log.exception("sync failed")
-            self.state["error"] = f"Sync failed: {e}"
-        finally:
-            self.state["running"] = False
-            self.lock.release()
+    # ----- decks
 
-    def _pull(self, username):
-        listed = dk.archidekt_list(username)
-        if listed and listed[0].get("owner_id"):
-            self.db.set_setting("user_id", listed[0]["owner_id"])
-        known = {d["source_id"]: d for d in
-                 self.db.all("SELECT * FROM decks WHERE source='archidekt' AND kind='mine'")}
-        errors = []
-        for item in listed:
-            old = known.get(item["id"])
-            if old and not old["archived"] and old["source_updated"] == item["updated"]:
-                # the flag can change without the card list changing
-                self.db.run("UPDATE decks SET theorycrafted=? WHERE id=?", int(item["theorycrafted"]), old["id"])
-                continue
+    def sync(self):
+        self.again = True
+        while self.again and self.users() and self.lock.acquire(blocking=False):
+            self.again = False
+            self.state.update(running=True, error=None)
             try:
-                self.db.save_deck(dk.archidekt_deck(item["id"]), "mine")
+                errors = []
+                for u in self.users():
+                    try:
+                        found = self._pull(u["name"])
+                        error = f"{len(found)} deck(s) could not be read. {found[0]}" if found else None
+                    except dk.DeckError as e:
+                        error = str(e)
+                    self.edit(u["name"], lambda x: x.update(error=error))
+                    errors += [error] if error else []
+                self.state["error"] = errors[0] if errors else None
+                self.state["finished"] = time.time()
+                self.db.set_setting("last_sync", self.state["finished"])
+            except Exception as e:
+                log.exception("sync failed")
+                self.state["error"] = f"Sync failed: {e}"
+            finally:
+                self.state["running"] = False
+                self.lock.release()
+            threading.Thread(target=self.sync_collection, daemon=True).start()
+
+    def _pull(self, name):
+        listed, mine = dk.archidekt_list(name), self.is_me(name)
+        ids = [i["id"] for i in listed]
+
+        def change(u):
+            u["id"] = u["id"] or (listed[0].get("owner_id") if listed else None)
+            if u["follow"]:
+                u["picks"] = [*u["picks"], *(i for i in ids if i not in u["seen"] and i not in u["picks"])]
+            u["seen"] = [*{*u["seen"], *ids}]
+        self.edit(name, change)
+        u = self.user(name)
+        if not u:
+            return []
+        picks, kind, errors = set(u["picks"]), "mine" if mine else "other", []
+        known = {d["source_id"]: d for d in self.decks_of(u, mine)}
+
+        def fetch(deck_id):
+            try:
+                deck = dk.archidekt_deck(deck_id)
+                if deck_id in set((self.user(name) or {"picks": []})["picks"]) | by_link:     # still wanted
+                    self.db.save_deck(deck, kind)
             except dk.DeckError as e:
                 errors.append(str(e))
             time.sleep(0.5)
-        # Unlisted and private decks are never in the list; ones added by link stay until removed.
-        ids = {i["id"] for i in listed}
         by_link = set(self.db.get_setting("linked", []))
-        for source_id, d in known.items():
-            if source_id in ids:
+        for item in listed:
+            old = known.get(item["id"])
+            if item["id"] not in picks:
                 continue
-            if source_id in by_link:
-                try:
-                    self.db.save_deck(dk.archidekt_deck(source_id), "mine")
-                except dk.DeckError as e:
-                    errors.append(str(e))
-            elif listed or (d["owner"] or "").lower() != username.lower():
+            if old and old["source_updated"] == item["updated"]:
+                # the flag can change without the card list changing
+                self.db.run("UPDATE decks SET theorycrafted=? WHERE id=?", int(item["theorycrafted"]), old["id"])
+            else:
+                fetch(item["id"])
+        for source_id, d in known.items():
+            if source_id in ids and source_id in picks:
+                continue
+            if source_id in by_link and source_id not in ids:
+                fetch(source_id)
+            elif listed or source_id not in picks or (d["owner"] or "").lower() != name.lower():
                 self.db.run("UPDATE decks SET archived=1 WHERE id=?", d["id"])
         return errors
 
-    def sync_collection(self, force=False):
-        """The whole collection takes minutes to read, so it is refreshed at most twice a day."""
-        user_id, c = self.db.get_setting("user_id"), self.collection
-        if not user_id or c["running"] or (not force and time.time() - (c["finished"] or 0) < 43200):
-            return
-        c.update(running=True, error=None, done=0, total=0)
+    # ----- collections
+
+    def sync_collection(self, force=()):
+        """Reads the collections that are switched on: the ones in force now, the others at most twice a day."""
+        force, tried = {n.lower() for n in force}, set()
+        with self.reading:
+            while True:
+                u = next((u for u in self.users() if u["collection"] and u["name"].lower() not in tried
+                          and (u["name"].lower() in force or time.time() - (u["collected"] or 0) > STALE)), None)
+                if not u:
+                    break
+                tried.add(u["name"].lower())
+                self._read(u)
+            failed = any(u["collection"] and u["collection_error"] for u in self.users())
+            if tried and failed and self.failures < len(RETRIES):
+                again = threading.Timer(RETRIES[self.failures], self.sync_collection)
+                again.daemon = True
+                again.start()
+                self.failures += 1
+            elif not failed:
+                self.failures = 0
+
+    def _read(self, u):
+        c, name = self.collection, u["name"]
+        c.update(running=True, user=name, error=None, done=0, total=0)
+        error = None
         try:
+            user_id = u["id"] or dk.archidekt_user(name)["id"]
             owned, infos = dk.archidekt_collection(user_id, lambda d, t: c.update(done=d, total=t))
-            with self.db.lock:
-                self.db.save_cards(infos)
-                self.db.con.execute("BEGIN")
-                self.db.con.execute("DELETE FROM collection")
-                self.db.con.executemany("INSERT INTO collection VALUES(?,?)", list(owned.items()))
-                self.db.con.execute("COMMIT")
-            c["finished"] = time.time()
-            self.db.set_setting("last_collection", c["finished"])
+            with self.editing, self.db.lock:
+                now = self.user(name)
+                if now and now["collection"]:       # not switched off meanwhile
+                    self.db.save_cards(infos)
+                    self.db.con.execute("BEGIN")
+                    self.db.con.execute("DELETE FROM owned WHERE user=?", (name,))
+                    self.db.con.executemany("INSERT INTO owned(name,user,qty) VALUES(?,?,?)"
+                                            " ON CONFLICT(name,user) DO UPDATE SET qty=qty+excluded.qty",
+                                            [(n, name, q) for n, q in owned.items()])
+                    self.db.con.execute("COMMIT")
+                self.edit(name, lambda x: x.update(id=user_id, collected=time.time()))
         except dk.DeckError as e:
-            c["error"] = str(e)
+            error = str(e)
         except Exception as e:
             log.exception("collection sync failed")
-            c["error"] = f"Collection sync failed: {e}"
+            if self.db.con.in_transaction:
+                self.db.con.execute("ROLLBACK")
+            error = f"Collection sync failed: {e}"
         finally:
-            c["running"] = False
+            c.update(running=False, error=error)
+            self.edit(name, lambda x: x.update(collection_error=error))
+
+    def use_collection(self, name, on):
+        self.edit(name, lambda u: u.update(collection=on, collected=None, collection_error=None))
+        if on:
+            threading.Thread(target=self.sync_collection, daemon=True).start()
+        else:
+            self.db.run("DELETE FROM owned WHERE user=?", name)
+            if self.collection["user"] and self.collection["user"].lower() == name.lower():
+                self.collection["error"] = None
