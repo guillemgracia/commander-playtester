@@ -1,7 +1,7 @@
 """Play replays back and check them against docs/replay-format.md: python3 check_replay.py <file.replay.jsonl.gz>..."""
 import collections, gzip, json, sys
 
-KINDS = {"start", "turn", "draw", "land", "cast", "ability", "resolve", "attack", "block", "damage", "move", "end", "other"}
+KINDS = {"start", "turn", "draw", "land", "cast", "ability", "resolve", "attack", "block", "damage", "move", "end", "pass", "other"}
 bad = 0
 for path in sys.argv[1:]:
     with gzip.open(path, "rt", encoding="utf-8") as f:
@@ -14,6 +14,7 @@ for path in sys.argv[1:]:
         kinds[f["kind"]] += 1
         if f["kind"] not in KINDS: problems["unknown kind"] += 1
         names.update(f.get("cards", {}))
+        if "why" in f and not f["why"].get("text"): problems["reason without text"] += 1
         if set(f.get("zones", {})) - want: problems["unknown zone"] += 1
         zones.update(f.get("zones", {}))
         still += not f.get("zones") and not f.get("players")

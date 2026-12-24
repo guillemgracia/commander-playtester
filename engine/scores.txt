@@ -1,0 +1,74 @@
+# How the score-based AI gives points. Change a number and update the stack to try it.
+# Each line is: rule | points | what it means
+#
+# The AI adds up every rule that applies to a play, for every legal play and every legal target, and takes the
+# highest total. Passing is worth 0, so it plays only what scores above 0. It does the same on other players' turns,
+# whenever the game lets it respond. A misspelled rule or a missing number stops the image build.
+
+# ---- Building up
+land                 |  200 | Play a land
+land_new_color       |   15 | ...for each color it makes that my other lands and mana rocks don't
+land_tapped          |  -10 | ...when it enters tapped
+land_bounces_itself  | -300 | ...when it sends a land back to my hand and I have no other land for that
+ramp                 |  100 | Play something that makes mana or fetches a land
+ramp_late            |  -15 | ...for each mana source I have above 5, because more mana matters less by then
+draw                 |   60 | Draw cards
+draw_empty_hand      |   30 | ...when I have 2 cards or fewer in hand
+creature             |   40 | Cast a creature
+creature_power       |    5 | ...for each point of power
+other_permanent      |   40 | Cast an artifact, enchantment or planeswalker
+commander            |   70 | It is my commander
+fits_plan            |   40 | It does what my commander's text asks for (its creature type, tokens, counters, graveyard...)
+mana_spent           |    5 | For each mana it costs, so mana doesn't go to waste
+
+# ---- Combos: known sets of cards that win or lock the game together. Only counts what the AI may see.
+# The list is combos.txt, from Commander Spellbook (https://commanderspellbook.com/), plus the ones that come with Forge
+combo_finishes       |  300 | It puts the last missing card of a combo on the table
+combo_in_hand        |   60 | A card of a combo whose other cards I already have, in hand or on the table
+combo_one_away       |   15 | A card of a combo that lacks only one other card
+combo_hold           |  -80 | An instant or sorcery that a combo in my deck needs, while its other cards aren't on the table
+combo_go             |  200 | Use an ability of a combo that is complete on the table, without the points lost for using it again
+combo_step           | 1000 | The next step of a combo that Forge knows how to repeat until it wins
+
+# ---- Removing something: destroy, exile, bounce, steal or enough damage
+target_makes_mana    |  100 | It makes mana (not a land)
+target_land          |   20 | It is a land
+target_commander     |   60 | It is a commander
+target_draws         |   40 | It draws cards
+target_mana_value    |   10 | For each mana it cost
+target_power         |    8 | For each point of power
+target_leader        |   20 | Its owner has the strongest table
+target_in_combo      |  150 | With what its owner has on the table, it completes a combo
+only_bounced         |  -40 | It only goes back to a hand
+wipe_theirs          |   25 | A board wipe: for each opposing card it hits
+wipe_mine            |  -60 | A board wipe: for each of my cards it hits
+
+# ---- Countering a spell
+counter_mana_value   |   10 | For each mana the spell cost
+counter_aimed_at_me  |   60 | It is aimed at me or at something of mine
+counter_board_wipe   |   60 | It is a board wipe
+counter_commander    |   40 | It is a commander
+counter_makes_mana   |   20 | It makes mana
+counter_draws        |   30 | It draws cards
+counter_combo        |  150 | It completes a combo with what its owner has on the table
+counter_can_pay      |  -20 | They can pay to save it
+
+# ---- Damage to a player
+damage_player        |    4 | For each point of damage
+damage_wins          |  500 | It takes their last life
+
+# ---- Holding back
+keep_answer          |  -50 | A removal spell or counterspell is worth keeping for a better target
+keep_mana            |  -30 | It leaves too little mana for the counterspell in my hand
+too_early            | -150 | My own turn hasn't reached the main phase, and no opponent did anything to respond to
+used_again           |  -60 | For each time I already used this ability this turn
+hits_me              | -500 | It would hurt me or something of mine
+does_nothing         | -300 | The target survives it
+
+# ---- Forge's opinion
+forge_agrees         |   20 | Forge's rule-based AI would make this play too
+forge_objects        | -150 | Forge's AI would not. It often knows of a reason that has no rule here yet
+forge_other_target   |  -20 | For removal and counterspells, where the rules above judge the target: Forge would not do this
+
+# ---- Single cards, for what the rules get wrong: card <name> | points | why
+# card Sol Ring      |   50 | Always first

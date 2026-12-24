@@ -145,7 +145,7 @@ public class PodRunner {
             StringBuilder cmd = new StringBuilder();
             for (PaperCard c : deck.getCommanders()) { cmd.append(cmd.length() > 0 ? " // " : "").append(c.getName()); }
             int cards = deck.getMain().countAll() + deck.getCommanders().size();
-            if (RECORD) { seats.add(seatInfo("Seat" + (i + 1), f[6 + i], deck)); }
+            if (RECORD) { seats.add(seatInfo("Seat" + (i + 1), f[6 + i], f.length > 11 ? f[11].split(",")[i] : f[6 + i], deck)); }
             row(body, "SEAT", "Seat" + (i + 1), f[6 + i], deck.getName(), cmd.toString(), String.valueOf(cards));
         }
         Match match = new Match(rules, players, "Pod");
@@ -157,7 +157,9 @@ public class PodRunner {
             @Subscribe public void turn(GameEventTurnBegan e) { snapshot(game, e.turnNumber(), snaps); }
         });
 
-        ReplayWriter replay = REPLAY ? new ReplayWriter(game) : null;
+        Reasons reasons = REPLAY ? new Reasons(game) : null;
+        Reasons.watch(reasons);
+        ReplayWriter replay = REPLAY ? new ReplayWriter(game, reasons) : null;
 
         var os = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         long cpu0 = os.getProcessCpuTime(), t0 = System.nanoTime();
@@ -180,6 +182,7 @@ public class PodRunner {
         }
         long wall = (System.nanoTime() - t0) / 1_000_000, cpu = (os.getProcessCpuTime() - cpu0) / 1_000_000;
         boolean stopped = ex.awaitTermination(20, TimeUnit.SECONDS);
+        Reasons.watch(null);
 
         String winner = "";
         GameOutcome o = game.getOutcome();
@@ -199,20 +202,22 @@ public class PodRunner {
         all.append(body);
         Path tmp = dest.resolveSibling(dest.getFileName() + ".tmp");
         try (Writer w = new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(tmp)), StandardCharsets.UTF_8)) { w.append(all); }
-        if (RECORD) { writeRecords(dest.resolveSibling(f[0] + ".jsonl.gz"), f[0], seats, winner, game, status, records); }
+        if (RECORD) { writeRecords(dest.resolveSibling(f[0] + ".jsonl.gz"), f[0], seats, winner, game, status, records, players); }
         if (replay != null) {
             replay.write(dest.resolveSibling(f[0] + ".replay.jsonl.gz"), winner, game.getPhaseHandler().getTurn());
             if (replay.problem != null) { System.out.println("REPLAY " + f[0] + " stopped: " + replay.problem); }
+            if (reasons.problem != null) { System.out.println("REASONS " + f[0] + " stopped: " + reasons.problem); }
         }
         Files.move(tmp, dest, StandardCopyOption.ATOMIC_MOVE);
         System.out.printf("POD %s %s winner=%s turn=%d wall=%dms cpu=%dms%n", f[0], status, winner, game.getPhaseHandler().getTurn(), wall, cpu);
         return stopped;
     }
 
-    static JsonObject seatInfo(String name, String brain, Deck deck) {
+    static JsonObject seatInfo(String name, String brain, String ai, Deck deck) {
         JsonObject o = new JsonObject();
         o.addProperty("name", name);
         o.addProperty("player", brain);
+        o.addProperty("ai", ai);
         o.addProperty("deck", deck.getName());
         JsonArray commanders = new JsonArray();
         for (PaperCard c : deck.getCommanders()) { commanders.add(c.getName()); }
@@ -226,7 +231,7 @@ public class PodRunner {
         return o;
     }
 
-    static void writeRecords(Path dest, String id, JsonArray seats, String winner, Game game, String status, List<String> records) throws IOException {
+    static void writeRecords(Path dest, String id, JsonArray seats, String winner, Game game, String status, List<String> records, List<RegisteredPlayer> players) throws IOException {
         JsonObject o = new JsonObject();
         o.addProperty("type", "game");
         o.addProperty("v", 1);
@@ -237,6 +242,14 @@ public class PodRunner {
         o.addProperty("winner", winner.isEmpty() ? null : winner);
         o.addProperty("turns", game.getPhaseHandler().getTurn());
         o.addProperty("finished", status.equals("ok"));
+        Set<String> inDecks = new HashSet<>();
+        int unrecorded = 0;
+        for (RegisteredPlayer rp : players) {
+            for (var section : rp.getDeck()) { for (var e : section.getValue()) { inDecks.add(e.getKey().getName()); } }
+            if (rp.getPlayer() instanceof SeatPlayer s) { unrecorded += s.unrecorded; }
+        }
+        o.add("other_cards", new GsonBuilder().create().toJsonTree(TableState.otherCards(game, inDecks)));
+        if (unrecorded > 0) { o.addProperty("choices_lost", unrecorded); }
         try (Writer w = new OutputStreamWriter(new GZIPOutputStream(Files.newOutputStream(dest)), StandardCharsets.UTF_8)) {
             w.append(new GsonBuilder().serializeNulls().create().toJson(o)).append('\n');
             for (String r : records) { w.append(r).append('\n'); }

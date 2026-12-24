@@ -11,7 +11,6 @@ import html
 import io
 import json
 import logging
-import os
 import re
 import threading
 import time
@@ -23,7 +22,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from . import decks as dk
+from . import decks as dk, stack
 from .llm import Blocked, Problem
 
 log = logging.getLogger("videos")
@@ -358,7 +357,9 @@ DEFAULTS = {"channels": ["@TolarianCommunityCollege"], "limit": 5, "daily": Fals
             "github_repo": "guillemgracia/commander-playtester", "github_branch": "main", "github_upload": True}
 SECRETS = {"transcriptapi_key": "TRANSCRIPT_API_KEY", "supadata_key": "SUPADATA_API_KEY",
            "scrapecreators_key": "SCRAPECREATORS_API_KEY", "apify_key": "APIFY_TOKEN",
-           "github_token": "GITHUB_TOKEN"}      # the stack variable that counts when the settings hold none
+           "github_token": "GITHUB_TOKEN"}
+VARIABLES = {"channels": "VIDEO_CHANNELS", "limit": "VIDEO_LIMIT", "daily": "VIDEO_DAILY", "min_plays": "VIDEO_MIN_PLAYS", "min_ok": "VIDEO_MIN_OK",
+             "github_repo": "GITHUB_REPO", "github_branch": "GITHUB_BRANCH", "github_upload": "GITHUB_UPLOAD"}
 
 
 class Config(BaseModel):
@@ -370,7 +371,7 @@ class Config(BaseModel):
     github_repo: str | None = Field(None, pattern=r"^[\w.-]+/[\w.-]+$")
     github_branch: str | None = Field(None, pattern=r"^[\w./-]+$")
     github_upload: bool | None = None
-    # a secret is only ever written: left out it stays, empty it is removed
+    # empty removes a key saved in the app, see stack.py
     transcriptapi_key: str | None = Field(None, max_length=500)
     supadata_key: str | None = Field(None, max_length=500)
     scrapecreators_key: str | None = Field(None, max_length=500)
@@ -398,7 +399,8 @@ class Videos:
         self.matches, self.review, self.texts = folder / "matches", folder / "review", folder / "transcripts"
         for f in (self.matches, self.review, self.texts):
             f.mkdir(parents=True, exist_ok=True)
-        self.stack = {k: (os.environ.get(v) or "").strip() for k, v in SECRETS.items()}
+        self.stack = stack.read(SECRETS)
+        self.given, self.problems = stack.settings(VARIABLES, Config, lists=["channels"])
         self.state = {"searching": False, "note": None, "blocked": None, "until": 0, "upload_error": None, "upload_after": 0}
         self.resting = {}       # service -> (until, why)
         self.wake, self.lock = threading.Event(), threading.Lock()
@@ -408,20 +410,19 @@ class Videos:
     # ----- settings
 
     def config(self):
-        return {**DEFAULTS, **self.db.get_setting("videos", {})}
+        return {**DEFAULTS, **self.db.get_setting("videos", {}), **self.given}
 
     def secret(self, name):
-        return self.db.get_setting("secret:" + name) or self.stack[name]
+        return self.stack[name] or stack.saved(self.db, name)
 
     def public_config(self):
         return {**self.config(), "services": [{"key": k + "_key", "label": x.label, "site": x.site, "free": x.free} for k, x in SERVICES.items()],
-                "secrets": {k: "settings" if self.db.get_setting("secret:" + k) else "stack" if self.stack[k] else None for k in SECRETS}}
+                "stack": {k: VARIABLES[k] for k in self.given}, "problems": self.problems, "secrets": stack.public(self.db, self.stack, SECRETS)}
 
     def configure(self, body):
         given = body.model_dump(exclude_none=True)
-        for name in SECRETS:
-            if name in given:
-                self.db.set_setting("secret:" + name, given.pop(name).strip())
+        stack.forget(self.db, {k: given.pop(k) for k in SECRETS if k in given}, SECRETS)
+        given = {k: v for k, v in given.items() if k not in self.given}
         if "channels" in given:
             given["channels"] = list(dict.fromkeys(c.strip() for c in given["channels"] if c.strip()))
         self.db.set_setting("videos", {**self.db.get_setting("videos", {}), **given})
@@ -442,7 +443,7 @@ class Videos:
             except Spent as e:
                 log.warning("%s %s", service.label, e)
                 self.resting[name] = (time.time() + 6 * 3600, f"{service.label} {e}")
-        if not self.has_service(): raise Blocked("Add the key of a transcript service in the settings")
+        if not self.has_service(): raise Blocked("Set the key of a transcript service in Portainer")
         raise Blocked("No transcript service can be used now: " + ", ".join(self.spent()))
 
     def spent(self):
@@ -508,7 +509,7 @@ class Videos:
         if body.link.strip() and not hit: raise dk.DeckError("That is not a YouTube video link")
         if not text and not hit: raise dk.DeckError("Add a transcript, or a YouTube link to fetch it from")
         if text and len(text) < 500: raise dk.DeckError("That is too short to be the transcript of a game")
-        if not text and not self.has_service(): raise dk.DeckError("Fetching a transcript needs a transcript service key. Add it in the settings, or paste the transcript")
+        if not text and not self.has_service(): raise dk.DeckError("Fetching a transcript needs a transcript service key. Set it in Portainer, or paste the transcript")
         vid = hit[1] if hit else "upload-" + hashlib.sha256(text.encode()).hexdigest()[:10]
         old = self.db.one("SELECT status FROM videos WHERE id=?", vid)
         if old and old["status"] in ("waiting", "working"): raise dk.DeckError("That game is already in the queue")
@@ -600,7 +601,7 @@ class Videos:
         except httpx.HTTPError as e:
             raise Problem(f"Could not reach GitHub: {e}") from e
         if r.status_code not in (200, 201):
-            raise Problem({401: "GitHub does not accept the token in the settings",
+            raise Problem({401: "GitHub does not accept GITHUB_TOKEN",
                            403: "The GitHub token may not write to this repository. It needs Contents: read and write",
                            404: "GitHub cannot find that repository or branch, or the token has no access to it"}.get(
                                r.status_code, f"GitHub answered with error {r.status_code}"))
@@ -690,7 +691,7 @@ def routes(videos):
 
     @router.post("/search", status_code=202)
     def search():
-        if not videos.has_service(): raise dk.DeckError("Add the key of a transcript service in the settings first")
+        if not videos.has_service(): raise dk.DeckError("Set the key of a transcript service in Portainer first")
         videos.state.update(searching=True)
         threading.Thread(target=videos.search, daemon=True).start()
         return {"ok": True}

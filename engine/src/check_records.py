@@ -7,8 +7,9 @@ for path in sys.argv[1:]:
         rows = [json.loads(x) for x in f.read().split("\n") if x]
     game, choices, problems = rows[0], rows[1:], collections.Counter()
     names = {s["name"] for s in game["seats"]}
-    kinds, real, sizes, unlisted = collections.Counter(), 0, [], 0
+    kinds, real, sizes, unlisted, frame = collections.Counter(), 0, [], 0, 0
     if game.get("type") != "game" or game.get("v") != 1: problems["no v1 game line"] += 1
+    if game.get("choices_lost"): problems["choices that could not be written"] = game["choices_lost"]
     if game.get("winner") not in names | {None}: problems["winner is not a seat"] += 1
     for c in choices:
         kinds[c["decision"]] += 1
@@ -28,6 +29,16 @@ for path in sys.argv[1:]:
         elif c["decision"] == "mulligan":
             real += 1
             if not isinstance(chosen, bool): problems["mulligan without true/false"] += 1
+        elif c["decision"] == "choose":
+            real += 1
+            kinds["choose " + c["choose_kind"]] += 1
+            ids = [o["id"] for o in c["options"]]
+            picked = chosen if isinstance(chosen, list) else [chosen]
+            if c["choose_kind"] not in ("amount", "name") and any(i not in ids for i in picked): problems["chosen thing is not an option"] += 1
+            if isinstance(chosen, list) and not c.get("min", 0) <= len(chosen) <= c.get("max", len(ids)): problems["wrong number chosen"] += 1
+            if "play" in c and not (c["play"] < c["n"] and choices[c["play"]]["decision"] == "play"): problems["play is not an earlier play"] += 1
+        if c.get("frame", 0) < frame: problems["frames go back"] += 1
+        frame = c.get("frame", frame)
     bad += bool(problems)
     print(f"{game['id']}: {len(choices)} choices {dict(kinds)}, {real} with a real alternative,"
           f" {sum(sizes) / max(1, len(sizes)):.1f} options per play, {unlisted} unlisted, winner {game['winner']}"

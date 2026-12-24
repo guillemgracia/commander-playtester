@@ -1,4 +1,6 @@
 # Paste this into a Portainer stack, or point a Portainer stack at this repository.
+# ${NAME:-value} means: the variable NAME from Portainer, or else the value written here. To change a setting, do either.
+# Never write a key, token or password in this file, because it is in the repository. Set them in Portainer only.
 name: commander-playtester
 services:
   web:
@@ -8,12 +10,41 @@ services:
       - "${PORT:-8080}:8080"
     environment:
       TZ: ${TZ:-Europe/Madrid}
-      ARCHIDEKT_USER: ${ARCHIDEKT_USER:-guillemgraciasola}
-      APP_PASSWORD: ${APP_PASSWORD:-}        # empty: no password
-      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}   # deck chat on your own Claude plan, from `claude setup-token`
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}   # or an API key, billed per use; the plan goes first
-      AGENT_MODEL: ${AGENT_MODEL:-claude-sonnet-5-6}
-      ENGINE_URL: http://engine:8081             # channels, transcript keys and the GitHub token are set in the app, under Settings
+      ENGINE_URL: http://engine:8081
+      ARCHIDEKT_USER: ${ARCHIDEKT_USER:-guillemgraciasola}   # you, on first start
+      ARCHIDEKT_USERS: ${ARCHIDEKT_USERS:-}                  # other users, separated by commas; their decks are picked in the app
+      SYNC_HOUR: ${SYNC_HOUR:-4}                             # when decks and collections are read, every day
+      GAME_TIMEOUT_S: ${GAME_TIMEOUT_S:-900}                 # a playtest game that takes longer is stopped
+      AGENT_MODEL: ${AGENT_MODEL:-claude-sonnet-5-6}         # the deck chat starts with it, and has its own picker
+
+      # Settings of the app. Empty: the app's own Settings page decides. Set: this wins, and the page only shows it.
+      VIDEO_CHANNELS: ${VIDEO_CHANNELS:-}        # YouTube channels, separated by commas: @TolarianCommunityCollege, @another
+      VIDEO_LIMIT: ${VIDEO_LIMIT:-}              # new videos per search, 1 to 100
+      VIDEO_DAILY: ${VIDEO_DAILY:-}              # true: search every day
+      VIDEO_MIN_PLAYS: ${VIDEO_MIN_PLAYS:-}      # fewest plays in a game
+      VIDEO_MIN_OK: ${VIDEO_MIN_OK:-}            # plays that must pass the checks, in %
+      LLM_VENDOR: ${LLM_VENDOR:-}                # reads the transcripts: claude, openai, gemini, openrouter, deepseek, mistral or custom
+      LLM_MODEL: ${LLM_MODEL:-}                  # the vendor's name for the model
+      CUSTOM_LLM_URL: ${CUSTOM_LLM_URL:-}        # for custom, such as http://host.docker.internal:11434/v1
+      GITHUB_UPLOAD: ${GITHUB_UPLOAD:-}          # true or false: upload finished video games
+      GITHUB_REPO: ${GITHUB_REPO:-}
+      GITHUB_BRANCH: ${GITHUB_BRANCH:-}
+
+      # Keys. Set these in Portainer, never here.
+      APP_PASSWORD: ${APP_PASSWORD:-}                         # empty: no password
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}   # your own Claude plan, from `claude setup-token`
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}               # or an API key, billed per use; the plan goes first
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+      CUSTOM_LLM_KEY: ${CUSTOM_LLM_KEY:-}
+      TRANSCRIPT_API_KEY: ${TRANSCRIPT_API_KEY:-}             # transcript services, used in this order
+      SUPADATA_API_KEY: ${SUPADATA_API_KEY:-}
+      SCRAPECREATORS_API_KEY: ${SCRAPECREATORS_API_KEY:-}
+      APIFY_TOKEN: ${APIFY_TOKEN:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}                         # uploads finished video games
     extra_hosts:
       - host.docker.internal:host-gateway       # reaches an AI model that runs on this PC
     volumes:
@@ -23,7 +54,7 @@ services:
     restart: unless-stopped
     environment:
       WORKERS: ${WORKERS:-2}                 # games at the same time, about 3 GB of RAM each
-      AIS: ${AIS:-heuristic,mc}              # Forge AIs to offer, the first is the default
+      AIS: ${AIS:-heuristic,mc,score}        # AIs to offer, the first is the default
       EXTERNAL_AIS: ${EXTERNAL_AIS:-}        # your own AIs, see engine/README.md
     volumes:
       - engine-data:/data

@@ -12,23 +12,40 @@ GitHub builds both images on every push to `main` and stores them in GitHub's re
 1. On GitHub, create a [classic token](https://github.com/settings/tokens/new?scopes=repo,read:packages&description=Portainer) with `repo` and `read:packages`.
 2. In Portainer, go to **Registries > Add registry > Custom**. URL `ghcr.io`, authentication on, your GitHub username and the token.
 3. Go to **Stacks > Add stack > Repository**. Repository URL `https://github.com/guillemgracia/commander-playtester`, reference `refs/heads/main`, compose path `docker-compose.yml`, authentication on, same username and token.
-4. Set environment variables if you want something other than the defaults, then deploy. If port 8080 is already in use on the PC, set `PORT` to a free one, such as `8090`. Otherwise neither container starts.
+4. Add your keys, and any setting you want to change, under **Environment variables**, then deploy. If port 8080 is already in use on the PC, set `PORT` to a free one, such as `8090`. Otherwise neither container starts.
 5. Open `http://<the PC>:8080`, or the port you set. The engine loads all cards first, so it can show "starting" for a minute or two.
 
 To update, open the stack and choose **Pull and redeploy** with **Re-pull image** on.
+
+Every setting and key is a variable in [docker-compose.yml](docker-compose.yml). There are two ways to set one:
+
+- **Settings:** set the variable in Portainer, or change the value after `:-` in `docker-compose.yml`. What you set there wins, and the app's Settings page only shows it. Leave it empty to change it in the app.
+- **Keys, tokens and the password:** set them in Portainer only. The app doesn't take them, and `docker-compose.yml` is in the repository, so never write them there. Keys you saved in the app before still work until their variable is set; Settings shows which ones, so you can move and remove them.
+
+After a change, choose **Update the stack** in Portainer.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `8080` | Port on the PC, must be free |
 | `ARCHIDEKT_USER` | `guillemgraciasola` | Whose public decks to load on first start |
+| `ARCHIDEKT_USERS` | empty | More Archidekt users, separated by commas. Choose their decks in the app |
+| `SYNC_HOUR` | `4` | Hour of the daily reading of decks and collections |
+| `GAME_TIMEOUT_S` | `900` | Seconds after which a playtest game is stopped |
+| `VIDEO_CHANNELS`, `VIDEO_LIMIT`, `VIDEO_DAILY`, `VIDEO_MIN_PLAYS`, `VIDEO_MIN_OK` | empty | The YouTube and check settings. Separate channels with commas; `VIDEO_DAILY` is `true` or `false` |
+| `LLM_VENDOR`, `LLM_MODEL` | empty | The AI that reads transcripts: `claude`, `openai`, `gemini`, `openrouter`, `deepseek`, `mistral` or `custom`, and its model |
+| `CUSTOM_LLM_URL` | empty | Address of your own AI service |
+| `GITHUB_UPLOAD`, `GITHUB_REPO`, `GITHUB_BRANCH` | empty | Where finished video games go |
+| `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `CUSTOM_LLM_KEY` | empty | Keys of the AI vendors you use |
+| `TRANSCRIPT_API_KEY`, `SUPADATA_API_KEY`, `SCRAPECREATORS_API_KEY`, `APIFY_TOKEN` | empty | Keys of the transcript services you use |
+| `GITHUB_TOKEN` | empty | Token that uploads finished video games |
 | `APP_PASSWORD` | empty | If set, the browser asks for it (any username) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | empty | Turns on the deck chat with your own Claude plan, see below |
 | `ANTHROPIC_API_KEY` | empty | Turns on the deck chat with an [API key](https://platform.claude.com/settings/keys) instead; use is billed to it |
 | `AGENT_MODEL` | `claude-sonnet-5-6` | Claude model the chat starts with. The chat has its own picker |
 | `WORKERS` | `2` | Games at the same time, about 3 GB of RAM each |
-| `AIS` | `heuristic,mc` | Forge's computer players on offer, the first is the default. `mc` looks ahead and is slower |
+| `AIS` | `heuristic,mc,score` | Computer players on offer, the first is the default. `mc` looks ahead and is slower; `score` follows [engine/scores.txt](engine/scores.txt) |
 | `EXTERNAL_AIS` | empty | Your own players, see [engine/README.md](engine/README.md#external-ais) |
-| `TZ` | `Europe/Madrid` | Time zone of the daily sync, at 04:00 |
+| `TZ` | `Europe/Madrid` | Time zone of the daily sync |
 
 Do not expose the port to the internet. Use it at home or over Tailscale.
 
@@ -37,20 +54,20 @@ Do not expose the port to the internet. Use it at home or over Tailscale.
 The chat runs on Claude Code inside the `web` container, limited to this app's own tools: it has no shell and no file access. It counts towards the same limits as your other Claude use, and the chat shows how full they are.
 
 1. On a computer with [Claude Code](https://code.claude.com/docs/en/setup), run `claude setup-token` and approve it in the browser.
-2. Paste the token it prints into **Settings** in the app, or into the stack variable `CLAUDE_CODE_OAUTH_TOKEN` and redeploy. It lasts one year.
+2. Paste the token it prints into the stack variable `CLAUDE_CODE_OAUTH_TOKEN` in Portainer and update the stack. It lasts one year.
 
-The token gives access to your plan: keep it in Portainer or the app only. Your plan is for your own use, so do not share the app with other people while it runs on it. For that, use an API key.
+The token gives access to your plan: keep it in Portainer only. Your plan is for your own use, so do not share the app with other people while it runs on it. For that, use an API key.
 
 ## Games from videos
 
-**Settings** in the app holds the YouTube channels, the keys and the limits for turning recorded games into data. You need:
+**Settings** in the app holds the YouTube channels and the limits for turning recorded games into data. Keys go in Portainer. You need:
 
 1. A key of at least one transcript service. Four are supported, each with a free allowance; the app moves to the next when one runs out. Don't add a payment method to those accounts, so they can't charge you.
 2. An AI model that reads the transcripts, chosen under **AI models**: Claude with the token of the deck chat, OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, or any OpenAI-compatible service, such as Ollama on the same PC. The transcript is sent to the vendor you choose. With your Claude plan, reading one game uses far more than a chat question.
    - For Ollama, set `OLLAMA_CONTEXT_LENGTH` to at least 65536 and, on Linux, `OLLAMA_HOST=0.0.0.0`, then use the address `http://host.docker.internal:11434/v1`.
 3. For the upload, a GitHub [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only, with **Contents** set to read and write.
 
-You can also upload a transcript yourself, without any transcript service. Keys are kept in the `data` volume and never shown again. Anyone who can open the app can use them, so set `APP_PASSWORD` if others share your network. What the games contain is in [dataset/README.md](dataset/README.md#games-from-youtube).
+You can also upload a transcript yourself, without any transcript service. The app never shows a key. Anyone who can open the app can use them, so set `APP_PASSWORD` if others share your network. What the games contain is in [dataset/README.md](dataset/README.md#games-from-youtube).
 
 ## Decks, collections and opponents
 
