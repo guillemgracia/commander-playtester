@@ -60,7 +60,7 @@ It runs inside the engine, as an outside player on `127.0.0.1:9100`. What it doe
 
 The service keeps every choice of every game in `/data/records/`, about 40 KB per game, as training data. Deleting a game keeps its record. Set `RECORD=0` to turn this off.
 
-`RECORD=1 src/run_shard.sh pods.tsv out` also writes `<pod>.jsonl.gz` with every choice of every seat, as described in [docs/decision-format.md](docs/decision-format.md). Recorded games can differ slightly from unrecorded ones with the same seed.
+`RECORD=1 src/run_shard.sh pods.tsv out` also writes `<pod>.jsonl.gz` with every choice of every seat, small ones such as targets and tutor picks included, as described in [docs/decision-format.md](docs/decision-format.md). Recorded games can differ slightly from unrecorded ones with the same seed.
 
 ## Replays
 
@@ -85,7 +85,7 @@ Any program can play a seat, in any language. Run it where the engine can reach 
 
 The engine POSTs one JSON question per decision and waits up to 60 seconds. Every question has:
 
-- `decision`, `game`, `seat` and `state` (life, hand sizes, battlefields, graveyards, stack, and only this seat's own hand).
+- `decision`, `game`, `seat` and `state` (the table as this seat sees it, see [docs/decision-format.md](docs/decision-format.md)).
 - `cards`: facts by name about the cards this seat can see: `text`, `mana` (what it makes) and `does` (Forge's names for its effects, such as `Draw`).
 - `deck`: the names in this seat's own deck.
 - `stack_items`: the stack, top first, with `id`, `controller`, `kind`, `effects` and `targets`.
