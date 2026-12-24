@@ -29,6 +29,14 @@ class Engine:
         r.raise_for_status()
         return r.json()["unsupported"]
 
+    def weak(self, dck):
+        """Cards of a deck that Forge's AI plays badly. None when the engine can't say."""
+        try:
+            r = self.http.post("/check", json={"dck": dck}, timeout=5)
+            return r.json().get("weak") if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return None
+
     def start(self, game_id, seed, seats, timeout_s):
         """Queues a game. Returns why the engine refused it, or None."""
         r = self.http.post("/games", json={"id": game_id, "seed": seed, "timeout_s": timeout_s, "seats": seats})
@@ -87,6 +95,7 @@ class Runner:
         self.db, self.engine, self.timeout_s, self.matches = db, engine, timeout_s, matches
         self.wake = threading.Event()
         self.checked = {}      # snapshot -> (renames, unsupported)
+        self.weak_cards = {}   # snapshot -> (until, names or None)
         self.popular = self.changers = None
 
     def start(self):
@@ -139,6 +148,17 @@ class Runner:
             basic = max(own, key=lambda c: c["qty"])["name"] if own else dk.BASICS.get(identity[:1], "Wastes")
             renames = {**renames, **{m: basic for m in missing}}
         return dk.to_dck(name, cards, renames), missing
+
+    def weak(self, name, snapshot):
+        """Names of the deck's cards that the AI plays badly, or None when unknown. Asked again every few minutes,
+        because an engine update can change the answer."""
+        until, names = self.weak_cards.get(snapshot, (0, None))
+        if time.time() > until:
+            cards = self.db.cards(snapshot)
+            found = self.engine.weak(dk.to_dck(name, cards))
+            names = None if found is None else {c["name"] for c in cards if dk.forge_name(c) in found}
+            self.weak_cards[snapshot] = (time.time() + (30 if found is None else 300), names)
+        return names
 
     def prepare(self, run):
         hero = self.db.one("SELECT * FROM decks WHERE id=?", run["deck_id"])
