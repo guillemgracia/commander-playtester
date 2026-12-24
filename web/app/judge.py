@@ -357,6 +357,92 @@ def judge_video(game, know):
             "checks": [{"rule": CHECKS[k], "checked": n, "skipped": m} for k, (n, m) in case.count.items()], "unseen": UNSEEN}
 
 
+TOUCHES = re.compile(r"target|destroy|exile|remov|counter|kill|sacrific|equip|enchant|block|tap|bounce|return|steal|cop(?:y|ies)|damage", re.I)
+LIFE = re.compile(r"damage|life|drain|los[et]|pay|gain|hits?\b|poison|attack", re.I)
+ELSEWHERE = re.compile(r"cycling|channel|bloodrush|ninjutsu|reinforce|forecast|transmute|from (?:your|a|their) (?:hand|graveyard)|in your (?:hand|graveyard)|discard this|exile this card from", re.I)
+
+
+def gaps(game, know=lambda name: None, listed=()):
+    """Signs that a play was left out when a video was written down. They are questions for whoever did that, never errors of the
+    players, so they don't count in the score. `listed` are the names in the decklists. [{"play": index or None, "text": ...}]"""
+    names, plays, out = [d["player"] for d in game["tags"]["decks"]], game["plays"], []
+    arrived, seen, buried = set(), set(), set()       # cards that were on the battlefield, anywhere, in a graveyard
+    nameless = set()                                  # (owner, zone) where cards went that nobody named
+    life = {}                                         # seat -> (life, whether something since could have changed it)
+    listed = sorted({n for n in listed if len(n) > 7 or " " in n}, key=len, reverse=True)
+
+    def ask(k, text): out.append({"play": k, "text": text})
+
+    for k, p in enumerate(plays):
+        moves = [c for c in p.get("changes") or [] if not c.get("token")]
+        moved = {c["card"] for c in moves}
+        if certain(p):
+            for name in p["cards"]:
+                if name in arrived or name.endswith(" Token") or p["action"] not in ("attack", "block", "ability"): continue
+                if p["action"] == "ability" and (name in seen or name in moved or ELSEWHERE.search((know(name) or {}).get("text") or "")): continue
+                does = {"attack": "attacks with", "block": "blocks with", "ability": "uses"}[p["action"]]
+                ask(k, f"{p['seat']} {does} {name}, but no earlier play cast it or put it on the battlefield.")
+                arrived.add(name)       # asking once is enough
+            for c in moves:
+                name, lost = c["card"], (c["seat"], c["from"]) in nameless
+                if not name or lost: continue
+                if c["from"] == "battlefield" and name not in arrived:
+                    ask(k, f"{name} leaves the battlefield, but no earlier play cast it or put it there.")
+                elif c["from"] == "graveyard" and name not in buried | arrived:
+                    ask(k, f"{name} comes from a graveyard, but no earlier play put it there.")
+            text = p.get("text") or ""
+            if TOUCHES.search(text):
+                for name in listed:
+                    if name in text:
+                        text = text.replace(name, " ")
+                        if name not in seen | moved | set(p["cards"]):
+                            ask(k, f"This play involves {name}, but no earlier play cast it or put it on the battlefield.")
+                            seen.add(name)
+        cause = p["action"] == "attack" or LIFE.search(p.get("text") or "")
+        life = {s: (n, c or bool(cause)) for s, (n, c) in life.items()}
+        for x in p.get("life") or []:
+            before = life.get(x["seat"])
+            if before and before[0] != x["life"] and not before[1]:
+                ask(k, f"{x['seat']} goes from {before[0]} to {x['life']} life, but no play since then explains it.")
+            life[x["seat"]] = (x["life"], False)
+        for c in moves:
+            if not c["card"]: nameless.add((c["seat"], c["to"]))
+            elif c["to"] == "battlefield": arrived.add(c["card"])
+            elif c["to"] == "graveyard": buried.add(c["card"])
+        seen |= moved | set(p["cards"])
+
+    turns = sorted({p["turn"] for p in plays})
+    for a, b in zip(turns, turns[1:]):
+        if b - a > 1: ask(None, f"There is no play in turn {a + 1}." if b - a == 2 else f"There is no play in turns {a + 1} to {b - 1}.")
+    case = Case(game, know)
+    if case.rounds:
+        ask(None, "In many turns several players play lands or attack. A turn belongs to one player: count every player's turn.")
+        return out
+    ends = {e["seat"]: e["turn"] for e in game.get("eliminated") or []}
+    out += skipped_turns(case.turn_of, ends, any("extra turn" in ((know(n) or {}).get("text") or "") for n in seen))
+    for n in names:
+        acts = sorted({p["turn"] for p in plays if p["seat"] == n})
+        for a, b in zip([0, *acts], [*acts, ends.get(n, turns[-1] if turns else 0)]):
+            if b - a > 3 * len(names): ask(None, f"{n} does nothing between turn {a} and turn {b}.")
+    return out
+
+
+def skipped_turns(owner, ends, extra):
+    """Turns that break the order the players sit in. The order is what most neighboring turns show."""
+    after = defaultdict(Counter)
+    for t, who in owner.items():
+        if owner.get(t + 1): after[who][owner[t + 1]] += 1
+    out = []
+    for t, who in sorted(owner.items()):
+        then = owner.get(t + 1)
+        if not then: continue
+        (usual, n), *others = after[who].most_common(2)
+        if usual == then or n < 2 or others[0][1] * 2 > n or ends.get(usual, t + 1) <= t or then == who and extra: continue
+        out.append({"play": None, "text": f"Turn {t} is {who}'s and turn {t + 1} is {then}'s, but {usual} usually comes after {who}. "
+                                          f"A turn of {usual} may be missing, unless a turn was skipped or extra."})
+    return out
+
+
 class Judge:
     """Judges every match by itself, a moment after it appears, and again when it or the rules here change."""
 

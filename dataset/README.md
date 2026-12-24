@@ -66,7 +66,8 @@ The app makes these (`web/app/videos.py`) and uploads them to `games/youtube/`, 
 2. Leaves it out if the video isn't a Commander game.
 3. Has the AI model chosen in the settings reduce it to the plays, in its own words, using the Archidekt lists linked in the video's description.
 4. Checks every play against the decklists, the turn order and the eliminations. Without a decklist it checks that the card exists and fits the commander's colors.
-5. Adds tags: the decks with their commander, list and bracket, and the source. If the creator set no bracket on Archidekt, it is the lowest one that the deck's Game Changers allow, marked `estimated minimum`.
+5. Has the judge look for broken rules and gaps, and the AI correct them, with words of the transcript as proof. `check.judge` holds how many rounds it took, what was `found`, and what was `corrected`. `check.gaps` lists the signs of a skipped play that are left, such as a player's turn missing from the order or an attack with a card that was never cast. They are gaps in the record, not mistakes of the players, so they don't change the judge's score.
+6. Adds tags: the decks with their commander, list and bracket, and the source. If the creator set no bracket on Archidekt, it is the lowest one that the deck's Game Changers allow, marked `estimated minimum`.
 
 Games that pass are uploaded. Doubtful ones wait in the app until you accept or remove them; accepted ones have `check.status` `accepted by hand`. Full transcripts stay on the PC, in the `data` volume.
 

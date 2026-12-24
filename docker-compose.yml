@@ -25,6 +25,7 @@ services:
       VIDEO_TITLE_SKIP: ${VIDEO_TITLE_SKIP:-}    # and none of these
       VIDEO_MIN_PLAYS: ${VIDEO_MIN_PLAYS:-}      # fewest plays in a game
       VIDEO_MIN_OK: ${VIDEO_MIN_OK:-}            # plays that must pass the checks, in %
+      VIDEO_ROUNDS: ${VIDEO_ROUNDS:-}            # how often the judge may send a game back to the AI, 0 to 5
       LLM_VENDOR: ${LLM_VENDOR:-}                # reads the transcripts: claude, openai, gemini, openrouter, deepseek, mistral or custom
       LLM_MODEL: ${LLM_MODEL:-}                  # the vendor's name for the model
       CUSTOM_LLM_URL: ${CUSTOM_LLM_URL:-}        # for custom, such as http://host.docker.internal:11434/v1

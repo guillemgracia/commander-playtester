@@ -128,3 +128,44 @@ def test_judges_by_itself(web, monkeypatch):  # noqa: F811
 def test_every_play_has_its_step():
     replay = mt.from_plays(json.loads(json.dumps(VIDEO)), {"Zap": "Instant"})
     assert {f.get("play") for f in replay["frames"]} >= {0, 1, 2}
+
+
+def asked(*plays, listed=(), know=lambda n: None, **more):
+    decks = [{"player": n, "commander": []} for n in ("Ana", "Bo", "Cy", "Di")]
+    return [g["text"] for g in jd.gaps({"tags": {"decks": decks}, "plays": list(plays), "eliminated": [], **more}, know, listed)]
+
+
+def test_signs_of_a_skipped_play():
+    bear, hit = play(1, "Ana", "cast", "Bear"), play(1, "Ana", "attack", "Bear")
+    assert asked(bear, hit) == [] and "attacks with Bear" in asked(hit, hit)[0] and len(asked(hit, hit)) == 1
+    assert asked({**hit, "sure": False}) == [] and asked(play(1, "Ana", "attack", "Bear Token")) == []
+    move = {"seat": "Ana", "card": "Bear", "count": 1, "from": "graveyard", "to": "battlefield", "token": False}
+    back = play(1, "Bo", "ability", "Ring", changes=[move])
+    ring = play(1, "Bo", "cast", "Ring")
+    assert "comes from a graveyard" in asked(ring, back)[0] and asked(ring, back, hit)[1:] == []      # reanimated: it may attack
+    assert asked(bear, ring, back) == []                                                              # it died unnoticed, or was seen
+    mill = play(1, "Ana", "other", "Ring", changes=[{**move, "card": "", "from": "library", "to": "graveyard", "count": 4}])
+    assert asked(ring, mill, back) == []
+    assert "uses Ring" in asked(play(1, "Bo", "ability", "Ring"))[0]
+    assert asked(play(1, "Bo", "ability", "Ring"), know=lambda n: {"text": "Cycling {2}"}) == []
+    zap = play(1, "Bo", "cast", "Zap", "graveyard", text="Destroys Great Whale")
+    assert "involves Great Whale" in asked(zap, listed=["Great Whale", "Zap"])[0]
+    assert asked(play(1, "Ana", "cast", "Great Whale"), zap, listed=["Great Whale"]) == []
+    def at(n, **more): return play(1, "Ana", "land", "Forest", life=[{"seat": "Bo", "life": n}], **more)
+    assert "from 40 to 30" in asked(at(40), at(30))[0] and asked(at(40), hit, bear, at(30))[1:] == [] and asked(at(40), at(30, text="Bo pays 10 life")) == []
+
+
+def test_turns_missing_from_the_order():
+    def game(order, **more): return asked(*(play(t, n, "land", "Forest") for t, n in enumerate(order, 1)), **more)
+    A, B, C, D = "Ana", "Bo", "Cy", "Di"
+    assert game([A, B, C, D] * 3) == []
+    missing = game([A, B, C, D, A, B, C, D, A, C, D, A, B, C])
+    assert len(missing) == 1 and "Bo usually comes after Ana" in missing[0]
+    assert game([A, B, C, D, A, B, C, D, A, C, D, A, C, D], eliminated=[{"seat": B, "turn": 8}]) == []
+    twice = [A, B, C, D, A, B, C, D, A, A, B, C]
+    assert len(game(twice)) == 1 and game(twice, know=lambda n: {"text": "Take an extra turn after this one."}) == []
+    assert asked(play(1, A, "land", "Forest"), play(4, D, "land", "Forest")) == ["There is no play in turns 2 to 3."]
+    v = jd.judge_video({"tags": {"decks": [{"player": n, "commander": []} for n in (A, B)]}, "plays": [play(1, A, "land", "Forest"), play(9, B, "land", "Forest")]}, FACTS.get)
+    assert v["score"] == 0                                                 # a gap is not an error
+
+

@@ -37,7 +37,7 @@ class Vendor(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def vendor(web, monkeypatch):
-    monkeypatch.setattr(main.videos, "step", lambda: False)      # a waiting video would ask too
+    monkeypatch.setattr(main.videos, "step", lambda *_: False)      # a waiting video would ask too
     main.db.run("DELETE FROM videos")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Vendor)
     threading.Thread(target=server.serve_forever, daemon=True).start()

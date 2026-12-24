@@ -18,3 +18,4 @@
 .videos .wide{grid-column:1/-1}.titles{max-height:55vh;overflow:auto;margin:8px 0}.titles a{overflow-wrap:anywhere}
 .row button[aria-pressed=true]{color:var(--ink);text-decoration:none;font-weight:700}
 .set label.check{align-items:start}.set label.check input{flex:none;margin-top:3px}
+.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.bar progress{flex:1 1 160px;width:auto;height:10px;margin:0}

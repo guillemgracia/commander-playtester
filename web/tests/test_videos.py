@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from app import decks as dk, llm, stack, videos as v
-from tests.test_app import claude, main, web  # noqa: F401
+from app import corrections, decks as dk, llm, stack, videos as v
+from tests.test_app import claude, info, main, web  # noqa: F401
 
 DECKS = {"Omnath, Locus of Creation": ["Misty Rainforest", "Forest", "Arbor Elf", "Island", "Harabaz Druid"],
          "Brudiclad, Telchor Engineer": ["Silverbluff Bridge", "Silver Myr", "Island"],
@@ -32,7 +32,7 @@ def game(plays=None):
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    monkeypatch.setattr(v.dk, "lookup_cards", lambda names: [{"name": n, "colors": "WUBRG"} for n in names if n in DECKS])
+    monkeypatch.setattr(v.dk, "lookup_cards", lambda names: [info(n, colors="WUBRG") for n in names if n in DECKS])
 
 
 def all_decks():
@@ -86,9 +86,10 @@ GAME_TALK = "I untap, play a land and attack you with the creature. " * 400
 def vids(web, monkeypatch):
     main.db.run("DELETE FROM videos")
     main.db.run("DELETE FROM channels")
+    main.videos.counted = dict.fromkeys(v.SERVICES, time.time())
     main.db.run("DELETE FROM settings WHERE key LIKE 'secret:%' OR key LIKE 'llm%' OR key LIKE 'videos%'")
-    for f in [*main.videos.matches.iterdir(), *main.videos.review.iterdir(), *main.videos.texts.iterdir()]: f.unlink()
-    monkeypatch.setattr(main.videos, "step", lambda: False)      # the tests drive the queue themselves
+    for f in [*main.videos.matches.iterdir(), *main.videos.review.iterdir(), *main.videos.texts.iterdir(), *main.videos.drafts.iterdir()]: f.unlink()
+    monkeypatch.setattr(main.videos, "step", lambda *_: False)      # the tests drive the queue themselves
     for name in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"): monkeypatch.setenv(name, "")
     monkeypatch.setattr(main.videos, "stack", dict.fromkeys(v.SECRETS, ""))
     monkeypatch.setattr(main.llm, "stack", {**dict.fromkeys(llm.SECRETS, ""), "anthropic_key": "k"})
@@ -103,7 +104,7 @@ def step(vids):
 
 
 def answer(monkeypatch, game):
-    monkeypatch.setattr(main.llm, "ask", lambda *_: llm.Answer(game, "test"))
+    monkeypatch.setattr(main.llm, "ask", lambda _, prompt, *more: llm.Answer(fix() if "<findings>" in prompt else game, "test"))
 
 
 def upload(web, **kw):
@@ -181,7 +182,11 @@ def service(url, params, pages, spent=()):
     if any(host in url for host in spent): return Reply(402)
     page = int(params.get("continuation") or params.get("continuationToken") or 0)
     more = {"continuation_token": str(page + 1), "continuationToken": str(page + 1), "has_more": True} if page + 1 < len(pages) else {}
+    if url.endswith("/me/limits"): return Reply(200, {"data": {"monthlyUsageCycle": {"endAt": "2027-01-10T23:59:59.999Z"}, "limits": {"maxMonthlyUsageUsd": 5},
+                                                               "current": {"monthlyUsageUsd": 1.25}}})
+    if url.endswith("/credit-balance"): return Reply(200, {"success": True, "creditCount": 88})
     if "api.apify.com" in url: return Reply(201, [{"video_id": IDS[0], "title": "T", "channel": "C", "text": GAME_TALK, "description": "d"}])
+    if url.endswith("/me"): return Reply(200, {"plan": "Free", "maxCredits": 100, "usedCredits": 30})
     if url.endswith("/channel/latest"): return Reply(200, {"results": pages[0][:15]})
     if url.endswith("youtube/channel/videos") and "supadata" in url: return Reply(200, {"videoIds": [x["id"] for p in pages for x in p]})
     if url.endswith("/channel/videos"): return Reply(200, {"results": pages[page], **more})
@@ -310,12 +315,52 @@ def test_the_next_service_takes_over(web, vids, monkeypatch, services):
     spent.append("transcriptapi.com")
     upload(web, text="")
     assert step(vids) and only(web)["status"] == "verified"
-    assert web.get("/api/videos").json()["spent"] == ["TranscriptAPI has no free credits left"]
+    assert [(s["label"], s["why"]) for s in web.get("/api/videos").json()["services"]] == [("TranscriptAPI", "TranscriptAPI has no free credits left"), ("ScrapeCreators", None)]
     assert sum("transcriptapi.com" in u for u, _ in calls) == 1      # not asked again
     spent.append("scrapecreators.com")
     upload(web, text="", link="https://youtu.be/bbbbbbbbbbb")      # clears the pause: the person may have changed something
     assert not step(vids) and only(web)["status"] == "listed"
     assert "ScrapeCreators has no free credits left" in web.get("/api/videos").json()["fetch_blocked"]
+
+
+def test_the_progress_is_shown(web, vids, monkeypatch, services):
+    calls, spent, _ = services
+    vids.stack.update({k + "_key": "k" for k in v.SERVICES})
+    main.db.set_setting("videos_credits", {})
+    vids.counted.clear()
+    step(vids)
+    def left(): return {s["label"]: s["credits"] and s["credits"]["left"] for s in web.get("/api/videos").json()["services"]}
+    assert left() == {"TranscriptAPI": None, "Supadata": 70, "ScrapeCreators": 88, "Apify": 3.75}
+    n = len(calls)
+    step(vids)
+    assert len(calls) == n                                                # not asked at every step
+    spent += ["transcriptapi.com", "supadata", "scrapecreators", "apify"]
+    upload(web, text="")
+    vids.counted.clear()
+    main.db.set_setting("videos_credits", {})
+    assert not step(vids) and set(left().values()) == {None}              # a failed count changes nothing else
+    view = web.get("/api/videos").json()
+    assert all(s["until"] for s in view["services"]) and abs(view["fetch_until"] - time.time() - 6 * 3600) < 60
+
+
+def test_an_update_in_the_middle_of_a_game_loses_nothing(web, vids, monkeypatch, services):
+    calls, _, _ = services
+    vids.stack["transcriptapi_key"] = "k"
+    upload(web, text="")
+
+    def cut_off(*_):
+        view = web.get("/api/videos").json()
+        assert view["videos"][0]["status"] == "working" and view["minutes"] == 0
+        raise KeyboardInterrupt
+    monkeypatch.setattr(main.llm, "ask", cut_off)
+    with pytest.raises(KeyboardInterrupt): step(vids)
+    calls.clear()
+    fresh = v.Videos(main.db, vids.matches.parent, main.llm)              # the new container
+    fresh.stack = vids.stack
+    answer(monkeypatch, game())
+    assert only(web)["status"] == "waiting" and v.Videos.step(fresh) and only(web)["status"] == "verified"
+    assert not transcripts(calls)
+    main.llm.on_change.remove(fresh.resume)
 
 
 def test_finished_games_go_to_github_once(web, vids, monkeypatch):
@@ -340,7 +385,8 @@ def test_finished_games_go_to_github_once(web, vids, monkeypatch):
 def test_claude_reads_the_transcript(web, vids, claude, monkeypatch):
     """Through the real Claude Code program, with a stand-in for Anthropic's servers."""
     g = game()
-    monkeypatch.setattr(dk, "lookup_cards", lambda names: [{"name": n, "colors": "WUBRG"} for n in names])
+    monkeypatch.setattr(dk, "lookup_cards", lambda names: [info(n, colors="WUBRG") for n in names])
+    web.put("/api/videos/config", json={"rounds": 0})
     claude.SCRIPT[:] = [([{"type": "tool_use", "id": "toolu_1", "name": "StructuredOutput", "input": g}], "tool_use"), claude.text("done")]
     upload(web, text="@/etc/hostname " + GAME_TALK)
     assert step(vids) and only(web)["status"] == "verified", only(web)
@@ -350,6 +396,80 @@ def test_claude_reads_the_transcript(web, vids, claude, monkeypatch):
     claude.SCRIPT[:] = [("rate_limit_error", 429)]
     web.post("/api/videos/abcdefghijk/retry")
     assert not step(vids) and "limit is used up" in web.get("/api/videos").json()["blocked"]
+
+
+def fix(**kw): return {"corrections": [], "commanders": [], "winner": "", "winner_evidence": "", "eliminated": [], **kw}
+
+
+def one(action, number, evidence="", *plays): return {"action": action, "number": number, "evidence": evidence, "plays": list(plays)}
+
+
+def test_the_judge_sends_the_game_back(web, vids, monkeypatch):
+    g, asked = game(), []
+    g["plays"].insert(3, {**g["plays"][0], "turn": 3, "seat": "Prof", "action": "attack", "cards": ["Garth One-Eye"]})
+    commander = {**g["plays"][0], "turn": 3, "seat": "Prof", "action": "cast", "cards": ["Garth One-Eye"]}
+    invented = {**commander, "cards": ["Savannah"], "action": "land"}
+    replies = [g, fix(corrections=[one("insert", 3, "then Prof casts Garth one eye", commander), one("insert", 3, "he surely had a savannah there", invented)]), fix()]
+
+    def ask(task, prompt, schema, system=""):
+        asked.append(prompt)
+        return llm.Answer(replies.pop(0), "test")
+    monkeypatch.setattr(main.llm, "ask", ask)
+    upload(web, text=GAME_TALK + "[12:01] Then, Prof casts\n[12:04] Garth one-eye. " + GAME_TALK)
+    assert step(vids)
+    saved = json.loads((vids.matches / "abcdefghijk.json").read_text())
+    assert "play 4: Prof attacks with Garth One-Eye, but no earlier play cast it" in asked[1] and "Garth one-eye" in asked[1]
+    cards = [(p["action"], p["cards"][0]) for p in saved["plays"]]
+    assert cards[2:5] == [("land", "Windswept Heath"), ("cast", "Garth One-Eye"), ("attack", "Garth One-Eye")] and ("land", "Savannah") not in cards
+    told = saved["check"]["judge"]
+    assert told["corrected"] == 1 and 1 <= told["rounds"] <= 2 and "the AI made 1 correction" in only(web)["note"]
+    assert not list(vids.drafts.iterdir())
+
+
+def test_the_judge_keeps_to_its_rounds(web, vids, monkeypatch):
+    calls = []
+
+    def ask(task, prompt, schema, system=""):
+        calls.append(1)
+        if len(calls) == 1: return llm.Answer(game(), "test")
+        raise llm.Blocked("no allowance left")
+    monkeypatch.setattr(main.llm, "ask", ask)
+    web.put("/api/videos/config", json={"rounds": 0})
+    upload(web)
+    assert step(vids) and len(calls) == 1 and "judge" not in (only(web)["note"] or "")
+    web.put("/api/videos/config", json={"rounds": 2})
+    calls.clear()
+    web.post("/api/videos/abcdefghijk/retry")
+    assert step(vids) and only(web)["status"] == "verified" and (len(calls) == 1 or "no allowance left" in only(web)["note"])      # the first reading is kept
+
+
+def test_a_correction_goes_on_after_an_update(web, vids, monkeypatch):
+    g, calls = game(), []
+    g["plays"][3] = {**g["plays"][3], "action": "attack", "cards": ["Harabaz Druid"]}
+
+    def cut_off(task, prompt, schema, system=""):
+        calls.append(prompt)
+        if len(calls) == 1: return llm.Answer(g, "test")
+        raise KeyboardInterrupt
+    monkeypatch.setattr(main.llm, "ask", cut_off)
+    upload(web)
+    with pytest.raises(KeyboardInterrupt): step(vids)
+    main.db.run("UPDATE videos SET status='waiting'")
+    monkeypatch.setattr(main.llm, "ask", lambda task, prompt, *_: calls.append(prompt) or llm.Answer(fix(), "test"))
+    assert step(vids) and only(web)["status"] == "verified"
+    assert all("<findings>" in p for p in calls[1:])                       # it was not read from the start again
+
+
+def test_corrections_need_proof():
+    g, t = game(), corrections.Transcript("[0:01] so I'm going to cast [0:03] Rampent Growth and get an island " + "blah " * 50)
+    p = g["plays"][5]
+    def used(*c, **kw): return corrections.apply(g, fix(corrections=list(c), **kw), t)[1]
+    assert used(one("replace", 6, "I'm going to cast rampant growth and get an island", p)) == 1
+    assert used(one("replace", 6, "", p)) == used(one("insert", 6, "Prof attacks everybody with a dragon", p)) == used(one("insert", 99, "I'm going to cast", p)) == 0
+    assert used(one("repeated", 6)) == 0 and used(one("doubt", 6)) == 1
+    twice = {**g, "plays": [*g["plays"][:6], dict(p), *g["plays"][6:]]}
+    assert len(corrections.apply(twice, fix(corrections=[one("repeated", 7), one("repeated", 6)]), t)[0]["plays"]) == 36      # one of the two stays
+    assert used(winner="Gavin", winner_evidence="Gavin wins the whole game") == 0 and g == game()
 
 
 def test_the_stack_wins_over_the_app(web, vids, monkeypatch):

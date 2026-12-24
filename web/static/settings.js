@@ -86,7 +86,7 @@ async function drawSettings() {
     h('section', {}, h('h3', {}, 'YouTube games'), h('div', {class: 'form'},
       h('label', {class: 'wide'}, 'Channels, one per line', h('textarea', {id: 'set-channels', name: 'channels', rows: 5, placeholder: '@handle', disabled: !!c.stack.channels}, c.channels.join('\n')), said('channels', 'An @handle, a channel link or a channel id.')),
       check('daily', 'Work through these channels', 'Lists each channel back to its first video, fetches the transcripts of its likely games from the oldest to today, and then looks for new videos every day. It pauses when the free transcripts run out and goes on when they renew.'),
-      input('limit', 'Games the AI reads per day', {type: 'number', min: 1, max: 100, required: true}, 'Transcripts are fetched faster than that and wait. Your own transcripts don\'t count.'),
+      input('limit', 'Games the AI reads per day', {type: 'number', min: 1, max: 100, required: true}, 'The limit protects your AI allowance. Transcripts above it wait for the next day. Your own transcripts don\'t count.'),
       words('title_words', 'Words that mark a game', 'A title needs one of them, separated by commas. Videos under 20 minutes are left out.'),
       words('title_skip', 'Words that rule one out', 'Each video left out saves a transcript.'))),
     h('section', {}, h('h3', {}, 'Transcript services'), h('div', {class: 'form'},
@@ -104,7 +104,8 @@ async function drawSettings() {
       keyRow(ai, 'custom_key', 'Its key, if it has one', [], true))),
     h('section', {}, h('h3', {}, 'Checks'), h('div', {class: 'form'},
       input('min_plays', 'Fewest plays in a game', {type: 'number', min: 1, max: 500, required: true}),
-      input('min_ok', 'Plays that must pass, in %', {type: 'number', min: 0, max: 100, required: true}, 'A game below this waits for your look.'))),
+      input('min_ok', 'Plays that must pass, in %', {type: 'number', min: 0, max: 100, required: true}, 'A game below this waits for your look.'),
+      input('rounds', 'Times the judge sends a game back', {type: 'number', min: 0, max: 5, required: true}, 'The judge checks each game from a video and tells the AI what breaks the rules or seems to be missing. Each time costs about one more reading. 0 turns it off.'))),
     h('section', {}, h('h3', {}, 'GitHub'), h('div', {class: 'form'},
       check('github_upload', 'Upload finished games'),
       input('github_repo', 'Repository', {required: true, pattern: '[\\w.\\-]+/[\\w.\\-]+'}), input('github_branch', 'Branch', {required: true}),
@@ -120,10 +121,21 @@ async function drawSettings() {
 // What the app did with each channel, and what comes next.
 function channelRow(x, v) {
   const state = x.error ? x.error : !x.videos ? (x.busy || v.daily ? 'Not listed yet' : 'Not started') : !x.listed ? `Listing its videos, ${x.videos.toLocaleString()} so far` : null;
-  return h('li', {}, h('strong', {}, x.name), h('span', {class: 'state ' + (x.error ? 'failed' : 'waiting')}, x.listed ? many(x.games, 'game') + ' ready' : ''),
-    h('span', {class: x.error ? 'small bad' : 'small dim'}, state || [`${many(x.videos, 'video')}`, `${x.to_fetch.toLocaleString()} likely games to fetch`, `${x.to_read.toLocaleString()} for the AI to read`, x.checked && 'looked at ' + when(x.checked)].filter(Boolean).join(' · ')),
+  const got = x.likely - x.to_fetch, current = x.listed && !x.error && !x.to_fetch && x.checked && Date.now() / 1000 - x.checked < 129600;
+  return h('li', {}, h('strong', {}, x.name), h('span', {class: 'state ' + (x.error ? 'failed' : current ? 'verified' : 'waiting')}, current ? 'Up to date' : x.listed && x.likely ? Math.floor(100 * got / x.likely) + '%' : ''),
+    x.listed && x.likely > 0 && h('div', {class: 'bar wide'}, h('progress', {max: x.likely, value: got, 'aria-label': 'Transcripts fetched from ' + x.name}), h('span', {class: 'small'}, `${got.toLocaleString()} of ${many(x.likely, 'likely game')} fetched`)),
+    h('span', {class: x.error ? 'small bad' : 'small dim'}, state || [`${many(x.videos, 'video')}`, `${many(x.games, 'game')} ready`, `${x.to_read.toLocaleString()} for the AI to read`, x.checked && 'looked at ' + when(x.checked)].filter(Boolean).join(' · ')),
+    x.videos > 0 && h('span', {class: 'small dim wide'}, [`${x.aside.toLocaleString()} left out by title or length`, `${x.skipped.toLocaleString()} without a game or transcript`, `${x.failed.toLocaleString()} failed`, x.review && `${x.review.toLocaleString()} need your look`].filter(Boolean).join(' · ')),
     x.listed && x.first && h('span', {class: 'small dim wide'}, 'Starts with: ' + x.first),
     x.videos > 0 && h('div', {class: 'row'}, h('button', {class: 'link', onclick: () => showTitles(x.name)}, 'Check the titles')));
+}
+
+// What is left at each transcript service that has a key.
+function serviceRow(s) {
+  const c = s.credits, money = n => c.dollars ? '$' + n.toFixed(2) : n.toLocaleString();
+  const left = c ? `${money(c.left)}${c.of ? ' of ' + money(c.of) : ''}${c.dollars ? '' : ' credits'} left${c.renews ? ', renews ' + new Date(c.renews).toLocaleDateString([], {day: 'numeric', month: 'short'}) : ''} (${when(c.at)})` : 'Credits left not known';
+  return h('li', {}, h('strong', {}, s.label), h('span', {class: 'state ' + (s.until ? 'failed' : 'verified')}, s.until ? 'Paused' : 'In use'),
+    h('span', {class: 'small dim wide'}, s.until ? `${s.why}. Asked again ${when(s.until)}. ${c ? left : ''}` : left));
 }
 
 async function showTitles(channel) {
@@ -154,7 +166,7 @@ async function drawVideos() {
   if (!box || now === videosDrawn) return;
   videosDrawn = now;
   const go = (x, action) => () => act(async () => { await api(`/videos/${x.id}/${action}`, 'POST'); });
-  const row = x => h('li', {}, h('strong', {}, x.title || x.id), h('span', {class: 'state ' + x.status}, VIDEO[x.status]),
+  const row = x => h('li', {}, h('strong', {}, x.title || x.id), h('span', {class: 'state ' + x.status}, x.status === 'working' ? `${v.stage}, ${v.minutes} min` : VIDEO[x.status]),
     h('span', {class: 'small dim'}, [x.channel, x.published, x.note, x.uploaded && 'On GitHub'].filter(Boolean).join(' · ')),
     x.status !== 'working' && h('div', {class: 'row'}, x.url && link(x.url, 'Video'),
       x.status === 'review' && h('button', {class: 'link', onclick: go(x, 'accept')}, 'Use it anyway'),
@@ -163,11 +175,11 @@ async function drawVideos() {
   box.replaceChildren(...[h('h3', {}, 'Video games'),
     h('div', {class: 'row'}, h('button', {class: 'quiet', onclick: showUpload}, 'Add a transcript'),
       v.channels.length > 0 && h('button', {class: 'quiet', disabled: v.searching, onclick: () => act(() => api('/videos/search', 'POST'))}, v.searching ? 'Listing the channels' : v.channels.every(x => x.listed) ? 'Look for new videos' : 'List the channels')),
-    v.fetch_blocked && h('p', {class: 'bad'}, 'Transcripts are paused: ' + v.fetch_blocked + '. The app tries again by itself.'),
-    v.blocked && h('p', {class: 'bad'}, 'Reading is paused: ' + v.blocked + '.'), v.upload_error && h('p', {class: 'bad'}, 'Upload to GitHub: ' + v.upload_error),
-    !v.fetch_blocked && v.spent.length > 0 && h('p', {class: 'small dim'}, `Skipped for now: ${v.spent.join(', ')}.`),
-    h('p', {class: 'small dim'}, v.daily ? `The channels are worked through by themselves. The AI has read ${v.read_today} of ${v.limit} today.` : 'The channels are off: turn on "Work through these channels" below to fetch their transcripts.'),
+    v.fetch_blocked && h('p', {class: 'bad'}, 'Transcripts are paused: ' + v.fetch_blocked + `. The app tries again by itself, next ${when(v.fetch_until)}.`),
+    v.blocked && h('p', {class: 'bad'}, `Reading is paused: ${v.blocked}. The app tries again ${when(v.until)}.`), v.upload_error && h('p', {class: 'bad'}, 'Upload to GitHub: ' + v.upload_error),
+    h('p', {class: 'small dim'}, v.daily ? `The channels are worked through by themselves. As soon as a transcript arrives, the AI reduces it to the game and the judge checks it, up to ${v.limit} games a day. Read today: ${v.read_today}.${v.waiting_for_tomorrow && v.channels.some(x => x.to_read) ? ' The rest goes on tomorrow.' : ''}` : 'The channels are off: turn on "Work through these channels" below to fetch their transcripts.'),
     v.channels.length > 0 && h('ul', {class: 'videos'}, ...v.channels.map(x => channelRow(x, v))),
+    v.services.length > 0 && h('ul', {class: 'videos'}, ...v.services.map(serviceRow)),
     v.videos.length ? h('ul', {class: 'videos'}, ...v.videos.map(row)) : h('p', {class: 'dim'}, 'Games from your channels and transcripts appear here.')].filter(Boolean));
 }
 
