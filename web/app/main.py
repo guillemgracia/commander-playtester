@@ -43,6 +43,7 @@ matches = Matches(db, DATA, os.environ.get("GAME_LIBRARY") or Path(__file__).par
 runner = Runner(db, engine, stack.number("GAME_TIMEOUT_S", 900, 10, 7200), matches)
 sync = Sync(db, stack.number("SYNC_HOUR", 4, 0, 23), os.environ.get("ARCHIDEKT_USERS", ""))
 library = Library(db, matches, engine, DATA / "matches.db")
+matches.levels = library.levels
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
 llm = LLM(db, agent)
 videos = Videos(db, DATA, llm)
@@ -451,12 +452,13 @@ def new_run(body: NewRun):
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: int):
     r = need(db.one("SELECT * FROM runs WHERE id=?", run_id))
-    games = []
+    games, levels = [], library.levels()
     for g in db.all("SELECT id,idx,seed,hero,seats,status,result,error,log IS NOT NULL has_log FROM games"
                     " WHERE run_id=? ORDER BY idx", run_id):
         g["seats"] = [{"name": s["name"], "ai": s["ai"], "bracket": s.get("bracket")} for s in json.loads(g["seats"])]
         g["result"] = json.loads(g["result"]) if g["result"] else None
         g["replay"] = matches.replay_path(g).exists()
+        g["play"] = levels.get(f"forge:{g['id']}-{g['seed']}")
         games.append(g)
     return {**public_run(r), "game_list": games}
 
@@ -483,8 +485,8 @@ def game_log(game_id: int):
 
 
 @app.get("/api/matches")
-def list_matches(q: str = "", source: str = "", offset: int = 0, limit: int = 40):
-    return matches.list(q, source, max(0, offset), min(max(1, limit), 100))
+def list_matches(q: str = "", source: str = "", offset: int = 0, limit: int = 40, play: int | None = None):
+    return matches.list(q, source, max(0, offset), min(max(1, limit), 100), play)
 
 
 @app.get("/api/matches/{match_id}")

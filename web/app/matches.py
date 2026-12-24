@@ -412,6 +412,7 @@ class Matches:
     def __init__(self, db, data, library, look_up=lambda names: None):
         self.db, self.look_up = db, look_up
         self.videos, self.replays, self.library = Path(data) / "matches", Path(data) / "replays", Path(library)
+        self.levels = dict              # how well the AI played, by "forge:<game>-<seed>"; the training database knows
         self.commanders = lru_cache(maxsize=5000)(self._commanders)      # a card list never changes, and reading thousands is slow
 
     # Forge replays are kept as files next to the database, named like the engine's game id
@@ -457,18 +458,19 @@ class Matches:
         players = [{"name": n, "ai": s["ai"], "commander": list(self.commanders(s["snapshot"])),
                     "yours": i == g["hero"]} for i, (n, s) in enumerate(zip(names, seats))]
         w = result.get("winner")
-        return {"id": f"forge:{g['id']}", "source": "forge", "title": "", "created": g["created"], "players": players, "date": "",
+        return {"id": f"forge:{g['id']}", "seed": g["seed"], "source": "forge", "title": "", "created": g["created"], "players": players, "date": "",
                 "winner": names[w] if isinstance(w, int) else None, "turns": result.get("turns"), "finished": not result.get("timed_out")}
 
     def rows(self):
         return [*self._forge(), *self._files(self.videos, "*.json", _video_row), *self._files(self.library, "*.jsonl.gz", _mage_row)]
 
-    def list(self, q="", source="", offset=0, limit=40):
-        rows = self.rows()
+    def list(self, q="", source="", offset=0, limit=40, play=None):
+        levels = self.levels()
+        rows = [{**r, "play": levels.get(f"{r['id']}-{r.get('seed')}")} for r in self.rows()]
         counts = Counter(r["source"] for r in rows)
         for word in q.lower().split():
             rows = [r for r in rows if word in json.dumps([r["title"], r.get("channel"), r["players"]], ensure_ascii=False).lower()]
-        rows = [r for r in rows if not source or r["source"] == source]
+        rows = [r for r in rows if (not source or r["source"] == source) and (play is None or r["play"] == play)]
         return {"counts": counts, "total": len(rows), "matches": [{**r, "score": self.score(r["id"])} for r in rows[offset:offset + limit]]}
 
     def record(self, match_id):

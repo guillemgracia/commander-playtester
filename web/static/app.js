@@ -432,11 +432,11 @@ async function showRun(id) {
     const mine = res && !res.timed_out && res.winner === g.hero;
     const end = !res ? live : res.timed_out ? 'Over the time limit' : res.winner === null || res.winner === undefined ? 'Draw' : mine ? 'You won' : g.seats[res.winner].name + ' won';
     const turns = res ? Math.max(...res.seats.map(s => s.own_turns || 0)) : 0;
-    return h('li', {}, h('span', {class: 'n dim'}, g.idx + 1), h('div', {}, h('p', {}, h('strong', {class: mine ? 'won' : ''}, end), turns ? h('span', {class: 'dim small'}, ` in turn ${turns}`) : ''),
+    return h('li', {}, h('span', {class: 'n dim'}, g.idx + 1), h('div', {}, h('p', {}, h('strong', {class: mine ? 'won' : ''}, end), turns ? h('span', {class: 'dim small'}, ` in turn ${turns}`) : '', res && Misplays.badge(g.play)),
       h('p', {class: 'dim small'}, 'Against ' + g.seats.filter((_, i) => i !== g.hero).map(seat).join(', ')), g.error && h('p', {class: 'bad small'}, g.error)),
       h('div', {class: 'row'}, g.replay && h('a', {href: '#/match/forge:' + g.id, onclick: close}, 'Watch'), g.has_log ? h('button', {class: 'link', onclick: () => showLog(g.id, id)}, 'Log') : ''));
   };
-  dialog('log', h('h3', {}, `Playtest from ${when(r.created)}`), h('ol', {class: 'games'}, ...r.game_list.map(row)),
+  dialog('log', h('h3', {}, `Playtest from ${when(r.created)}`), Misplays.summary(r.game_list), h('ol', {class: 'games'}, ...r.game_list.map(row)),
     r.game_list.length ? '' : h('p', {class: 'dim'}, r.note || 'The games are being prepared.'), cancel('Close'));
 }
 async function showLog(id, run) {

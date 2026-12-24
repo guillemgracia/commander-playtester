@@ -24,17 +24,28 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from . import decks as dk
+from . import decks as dk, misplays
 from .matches import unique
 
 log = logging.getLogger("library")
 
-VERSION = 2
+VERSION = 3
 REPLAYS = """
 CREATE TABLE replays(              -- the whole match as nobody at the table saw it, with every hand and library. Never for training a player
   match_id TEXT PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
   frames INTEGER NOT NULL,
   data BLOB NOT NULL               -- gzipped text, engine/docs/replay-format.md
+);
+"""
+MISPLAYS = """
+CREATE TABLE misplays(             -- how each seat of a Forge playtest was played, by plain rules (misplays.py). Not the judge: that is about legality
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  seat INTEGER NOT NULL,           -- -1 in the only row of a match whose record is too old to tell
+  level INTEGER,                   -- 0 no sign of a mistake | 1 mistakes that may not have decided it | 2 its play probably cost it the match
+  signs TEXT NOT NULL,             -- JSON: sign, turn, step of the replay, choice, text, cards, turns
+  checks TEXT NOT NULL,            -- JSON: how often each sign was looked for, and how often the record couldn't tell
+  rules TEXT NOT NULL,             -- version of the rules
+  PRIMARY KEY(match_id, seat)
 );
 """
 SCHEMA = """
@@ -218,8 +229,8 @@ class Library:
         have = self.con.execute("PRAGMA user_version").fetchone()[0]
         if have > VERSION:
             raise RuntimeError(f"{path} was written by a newer version of the app")
-        if have < VERSION:      # version 1 had no replays
-            self.con.executescript(f"BEGIN;{'' if have else SCHEMA}{REPLAYS}PRAGMA user_version={VERSION};COMMIT;")
+        if have < VERSION:      # version 1 had no replays, version 2 no misplays
+            self.con.executescript(f"BEGIN;{'' if have else SCHEMA}{REPLAYS if have < 2 else ''}{MISPLAYS}PRAGMA user_version={VERSION};COMMIT;")
 
     def all(self, sql, *args):
         with self.lock:
@@ -259,6 +270,7 @@ class Library:
     def _record(self, match_id, kind, counts, raw):
         self._insert("records", {"match_id": match_id, "kind": kind, "steps": counts[0], "real_steps": counts[1], "mistakes": counts[2],
                                  "data": raw}, "INSERT OR REPLACE")
+        self.con.execute("DELETE FROM misplays WHERE match_id=?", (match_id,))
 
     def _deck(self, d):
         if self.con.execute("SELECT 1 FROM decks WHERE hash=?", (d["hash"],)).fetchone():
@@ -287,7 +299,7 @@ class Library:
         """Brings in whatever is new. Each part stands alone, so one that fails does not hold back the others."""
         with self.passing:
             problems = []
-            for part in (self.playtests, self.replays, self.videos, self.mage, self.records, self.judge, self.cards):
+            for part in (self.playtests, self.replays, self.videos, self.mage, self.records, self.judge, self.cards, self.misplays):
                 try:
                     part()
                 except (httpx.HTTPError, dk.DeckError) as e:      # another service is away: the next pass tries again
@@ -534,6 +546,48 @@ class Library:
         with self.lock:
             self.con.executemany("INSERT OR REPLACE INTO cards VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
 
+    # ----- how well the AI played
+
+    def misplays(self):
+        """Looks for signs of bad play in every recorded playtest, and again when the rules change."""
+        for m in self.all("SELECT id FROM matches WHERE source='forge' AND EXISTS(SELECT 1 FROM records WHERE match_id=id AND kind='choices')"
+                          " AND NOT EXISTS(SELECT 1 FROM misplays WHERE match_id=id AND rules=?)", misplays.RULES):
+            unknown = set()
+
+            def text_of(name):
+                row = self.one("SELECT text FROM cards WHERE name=?1 OR front=?1 ORDER BY name=?1 DESC LIMIT 1", name)
+                if not row and name not in self.asked and self.one("SELECT 1 FROM deck_cards WHERE card=?1 OR card LIKE ?1||' // %' LIMIT 1", name):
+                    unknown.add(name)
+                return row and row["text"]
+            try:
+                found = misplays.read(lines(self.one("SELECT data FROM records WHERE match_id=?", m["id"])["data"]), text_of)
+            except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+                log.exception("how %s was played can't be read", m["id"])
+                found = []
+            if unknown:         # the cards are still being looked up: the next pass tries again
+                continue
+            with self.lock:
+                self.con.execute("BEGIN")
+                self.con.execute("DELETE FROM misplays WHERE match_id=?", (m["id"],))
+                for s in found or [{"seat": -1, "level": None, "signs": [], "checks": []}]:
+                    self._insert("misplays", {"match_id": m["id"], "seat": s["seat"], "level": s["level"], "signs": json.dumps(s["signs"], ensure_ascii=False),
+                                              "checks": json.dumps(s["checks"]), "rules": misplays.RULES})
+                self.con.execute("COMMIT")
+
+    def levels(self):
+        """How the AI played the tested deck, by the app's id and seed of the game. Games that can't be told are left out."""
+        return {r["match_id"]: r["level"] for r in self.all("SELECT p.match_id, p.level FROM misplays p JOIN seats s ON s.match_id=p.match_id AND s.seat=p.seat"
+                                                            " WHERE s.tested=1 AND p.level IS NOT NULL")}
+
+    def played(self, match_id):
+        """The signs in one match: {"seats": [...]}, or why there is nothing to show in "reason"."""
+        rows = self.all("SELECT seat, level, signs, checks FROM misplays WHERE match_id=? ORDER BY seat", match_id)
+        if not rows:
+            return {"seats": [], "reason": "waiting" if match_id.startswith("forge:") and self.one("SELECT 1 FROM records WHERE match_id=?", match_id) else "no record"}
+        if rows[0]["seat"] < 0:
+            return {"seats": [], "reason": "old record"}
+        return {"seats": [{**r, "signs": json.loads(r["signs"]), "checks": json.loads(r["checks"])} for r in rows], "reason": None}
+
     # ----- for the page
 
     def view(self):
@@ -576,6 +630,12 @@ def routes(library):
     @router.get("")
     def view():
         return library.view()
+
+    @router.get("/played/{app_id}")
+    def played(app_id: str):
+        source, _, key = app_id.partition(":")
+        g = library.app.one("SELECT seed FROM games WHERE id=? AND status='done'", int(key)) if source == "forge" and key.isdigit() and len(key) < 19 else None
+        return library.played(f"{app_id}-{g['seed']}" if g else app_id)
 
     @router.get("/matches.db")
     def download():

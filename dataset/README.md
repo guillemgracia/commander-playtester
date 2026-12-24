@@ -13,6 +13,7 @@ The app keeps every finished match in one SQLite file, `matches.db`: playtests, 
 | `decks`, `deck_cards` | version of a deck, card in it | the exact list that was played. A changed deck is a new row |
 | `records` | match with its plays | the choices or plays, gzipped, with counts |
 | `judgements` | judged match | `score`: 0 good, 1 simple mistake, 2 invalid. Playtests and mage-bench games are always 0, because their engines enforce the rules: that says the plays were legal, not that they were good. No row means not judged, or nothing the rules could be checked on |
+| `misplays` | seat of a playtest | how well the AI played, by the fixed rules of `web/app/misplays.py`. `level`: 0 no mistake found, 1 mistakes that may not have decided it, 2 its play probably cost it the match. `signs` says which plays, with `turn`, `step` and `choice`. A match recorded by an engine from before 2026-12-24 has one row with seat -1 and no level. The reader gives them as `ai_level` and `ai_signs` of a seat |
 | `reviews` | match you scored | your own `score` on the same scale. It goes before the judge's |
 | `notes` | note you wrote | `kind` (`bad`, `illegal`, `missed`, `good`, `other`), your `text`, what would have been `better`, who it is about, and the moment: step, turn, cards, the AI's own reason, and the recorded `choice` it belongs to when that can be told |
 | `cards` | card in a deck | cost, type, text, colors, power and toughness, Game Changer |

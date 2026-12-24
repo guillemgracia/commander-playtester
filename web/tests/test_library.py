@@ -79,7 +79,7 @@ def test_replays_are_kept_apart(web, lib):  # noqa: F811
     lib.sync()
     [row] = rows_of(lib, run)
     lib.con.execute("INSERT INTO reviews VALUES(?,1,5)", (row["id"],))
-    lib.con.executescript("DROP TABLE replays; PRAGMA user_version=1;")        # the file as version 1 left it
+    lib.con.executescript("DROP TABLE replays; DROP TABLE misplays; PRAGMA user_version=1;")        # the file as version 1 left it
     kept = {t: lib.all(f"SELECT * FROM {t} ORDER BY 1, 2") for t in ("matches", "seats", "records", "reviews")}
     lib.con.close()
     lib = lb.Library(main.db, main.matches, main.engine, lib.path)

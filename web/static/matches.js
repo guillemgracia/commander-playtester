@@ -8,7 +8,7 @@ const Matches = (() => {
   const SPEEDS = [0.5, 1, 2, 4, 8, 16];
   const W = 104, H = 146, QW = 1330, QH = 760, MID = 200, SIDE = 250;    // table units
   const self = {open: false, route};
-  let q = '', source = '', offset = 0, asked = 0, player = null;
+  let q = '', source = '', play = '', offset = 0, asked = 0, player = null;
 
   function route(hash) {
     const m = hash.match(/^#\/match\/(.+)$/);
@@ -23,7 +23,7 @@ const Matches = (() => {
   async function list() {
     const mine = ++asked, main = $('#main');
     let r;
-    try { r = await api(`/matches?limit=40&offset=${offset}&source=${source}&q=${encodeURIComponent(q)}`); }
+    try { r = await api(`/matches?limit=40&offset=${offset}&source=${source}${play && '&play=' + play}&q=${encodeURIComponent(q)}`); }
     catch (e) { if (mine === asked && self.open && !player) main.replaceChildren(h('p', {class: 'bad'}, e.message)); return; }
     if (mine !== asked || !self.open || player) return;
     if (!$('#mlist')) {
@@ -31,7 +31,8 @@ const Matches = (() => {
       search.addEventListener('input', () => { q = search.value; offset = 0; clearTimeout(list.wait); list.wait = setTimeout(list, 250); });
       main.replaceChildren(h('div', {class: 'mhead'}, h('h2', {}, 'Matches'),
         typeof showUpload === 'function' && h('button', {onclick: () => showUpload()}, 'Add a transcript')),
-        h('div', {class: 'mtools'}, search, h('select', {id: 'msource', 'aria-label': 'Source', onchange: e => { source = e.target.value; offset = 0; list(); }})), h('div', {id: 'mlist'}));
+        h('div', {class: 'mtools'}, search, h('select', {id: 'msource', 'aria-label': 'Source', onchange: e => { source = e.target.value; offset = 0; list(); }}),
+          h('select', {'aria-label': 'How the AI played your deck', onchange: e => { play = e.target.value; offset = 0; list(); }}, h('option', {value: ''}, 'Any AI play'), ...Misplays.LEVEL.map((t, i) => h('option', {value: i, selected: play === String(i)}, t)).reverse())), h('div', {id: 'mlist'}));
     }
     const all = Object.values(r.counts).reduce((a, b) => a + b, 0);
     $('#msource').replaceChildren(h('option', {value: ''}, `All sources (${all})`), ...Object.entries(SOURCE).map(([k, t]) => h('option', {value: k, selected: k === source}, `${t} (${r.counts[k] || 0})`)));
@@ -42,7 +43,7 @@ const Matches = (() => {
   const dated = m => m.created ? when(m.created) : m.date ? new Date(m.date + 'T12:00').toLocaleDateString([], {day: 'numeric', month: 'short', year: 'numeric'}) : '';
   function row(m) {
     return h('li', {}, h('a', {href: '#/match/' + encodeURIComponent(m.id)},
-      h('span', {class: 'mmeta'}, [SOURCE[m.source], m.channel, dated(m), m.turns && many(m.turns, 'turn')].filter(Boolean).join(' · '), Judge.badge(m.score)), m.title && h('strong', {}, m.title),
+      h('span', {class: 'mmeta'}, [SOURCE[m.source], m.channel, dated(m), m.turns && many(m.turns, 'turn')].filter(Boolean).join(' · '), Misplays.badge(m.play) || Judge.badge(m.score)), m.title && h('strong', {}, m.title),
       h('span', {class: 'mplayers'}, ...m.players.map(p => h('span', {class: p.name === m.winner ? 'won' : ''}, h('b', {}, p.name), h('small', {}, p.commander.join(' + ') || ' '),
         p.name === m.winner && h('em', {}, 'Winner')))), !m.winner && h('small', {class: 'dim'}, m.finished ? 'No winner recorded' : 'Stopped before the end')));
   }
@@ -331,6 +332,7 @@ const Matches = (() => {
     const resize = new ResizeObserver(() => { if (stage.clientWidth !== wide) { wide = stage.clientWidth; follow ? followTo(states[at].frame) : whole(); } else apply(); });
     resize.observe(stage);
     draw(true); whole();
+    const played = m.source === 'forge' && Misplays.mount(m, root, lines, n => { run(false); seek(n); });
     Review.mount(m, root, () => at, n => { run(false); seek(n); });
 
     // ----- pictures: the server looks up new names in the background
@@ -349,7 +351,7 @@ const Matches = (() => {
         await new Promise(ok => setTimeout(ok, 3000));
       }
     })();
-    return {stop() { alive = playing = false; verdict.stop(); clearTimeout(timer); resize.disconnect(); removeEventListener('pointermove', drag); removeEventListener('pointerup', drop); removeEventListener('pointercancel', drop); removeEventListener('keydown', keys); }};
+    return {stop() { alive = playing = false; verdict.stop(); played && played.stop(); clearTimeout(timer); resize.disconnect(); removeEventListener('pointermove', drag); removeEventListener('pointerup', drop); removeEventListener('pointercancel', drop); removeEventListener('keydown', keys); }};
   }
   return self;
 })();

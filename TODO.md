@@ -19,6 +19,7 @@ Ideas we talked about that are not the focus now. Nothing here has been started 
 - Score-based AI: knowing how the opponents' decks usually play (the metagame).
 - Measure the AIs against each other over a few hundred games. One comparison takes hours, so it has to run on the PC.
 - Bracket 5 opponents.
+- AI play mark: check it against games of other decks, and set its limits again. Big hits that don't kill, bad attacks and targets are not looked at yet.
 
 ## Data
 

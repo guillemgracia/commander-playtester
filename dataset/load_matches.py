@@ -26,6 +26,10 @@ class Match:
         for s in self.seats:
             s["commander"], s["stats"] = json.loads(s["commander"]), json.loads(s["stats"])
             s["ai_weak"] = json.loads(s["ai_weak"]) if s["ai_weak"] else s["ai_weak"]
+        played = {r["seat"]: r for r in lib.rows("SELECT seat, level, signs FROM misplays WHERE match_id=?", self.id)}
+        for s in self.seats:        # how well the AI played: None when it can't be told
+            r = played.get(s["seat"])
+            s["ai_level"], s["ai_signs"] = (r["level"], json.loads(r["signs"])) if r else (None, [])
         self.notes = lib.rows("SELECT * FROM notes WHERE match_id=? ORDER BY step IS NOT NULL, step, id", self.id)
         for n in self.notes:
             n["moment"] = json.loads(n["moment"])

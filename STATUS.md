@@ -15,6 +15,7 @@ Everything is in a testing phase. The match database format, the judge and the p
 | Results | Win rate with its likely range, average winning turn, mulligans, and how often the deck was short on lands or flooded |
 | Matches | A list of all matches and an animated table that plays them back, with every hand, library, graveyard, exile and token. It also shows why the AI made each play |
 | Judge | Plain code that scores each match for broken rules: 0 good, 1 simple mistake, 2 invalid |
+| AI play | Marks playtests in which the AI probably misplayed your deck, with the plays that show it. Plain code looks for four signs: a deadly attack it could have blocked, mana left with a playable card in hand, a commander not cast, and Station or a commander's ability left unused |
 | My review | Your own score and notes, for a match or for one step of it |
 | Training data | Every match in one database, `matches.db`, which you can download. A deleted playtest stays in it |
 | Deck chat and suggestions | A Claude chat per deck that sees the deck, its playtests and your collection, and writes suggestions you accept or dismiss |
@@ -56,6 +57,7 @@ Each push to `main` runs the tests and then publishes both images.
 - **AI %.** 100% means no card is known to cause trouble. The list of such cards is not complete.
 - **Bracket 5.** No random opponents: no cEDH average deck is fully playable by the AI.
 - **Judge.** Forge only allows legal plays, so playtests always score 0: that means legal, not well played. In video games it cannot check targets, colors of mana, triggers or blocks.
+- **AI play mark.** A likely reason, not proof. Its limits were set on 20 games of one deck, the same ones it was compared with, so expect it to be less exact on other decks. It doesn't check attacks, targets, mulligans or most abilities, and can't read games recorded before 2026-12-24 15:07 UTC.
 - **Only tested against stand-ins.** The deck chat, reading a video, the transcript services, the AI vendors and the upload to GitHub were built and tested without real accounts, so the first real use is also their first real test.
 - **Pasted decks.** A pasted deck with the same name as an earlier one becomes a new version of it.
 - **Older playtests.** Games from before a feature existed lack its data, such as replays, the AI's reasons or the fuller match records.
