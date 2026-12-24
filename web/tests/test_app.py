@@ -364,6 +364,14 @@ def test_archidekt_users(web, monkeypatch):
     assert web.delete(path).status_code == 200 and decks() == []
     assert [u["name"] for u in web.get("/api/archidekt/users").json()] == ["me"]
 
+    monkeypatch.setattr(main.sync, "given", ["nobody", "ana"])      # named by the stack
+    main.sync.add_given()
+    main.sync.add_given()
+    assert [u["name"] for u in web.get("/api/archidekt/users").json()] == ["me", "Ana"]
+    assert "ARCHIDEKT_USERS" in web.delete(path).json()["detail"]
+    monkeypatch.setattr(main.sync, "given", [])
+    assert web.delete(path).status_code == 200
+
 
 def test_collection_failure_is_kept_and_tried_again(web, monkeypatch):
     calls, timers = [], []

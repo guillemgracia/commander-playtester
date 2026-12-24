@@ -18,7 +18,7 @@ from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKErro
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from . import decks as dk
+from . import decks as dk, stack
 from .agent import MODELS, PROBLEMS, credentials, limit_reached
 
 log = logging.getLogger("llm")
@@ -38,6 +38,9 @@ VENDORS = {     # formats: how to ask for JSON, best first
 }
 FORMATS = ("json_schema", "json_object", None)
 SECRETS = {"claude_token": "CLAUDE_CODE_OAUTH_TOKEN", "anthropic_key": "ANTHROPIC_API_KEY", **{f"{k}_key": v["env"] for k, v in VENDORS.items()}}
+CLAUDE_KEYS = ("claude_token", "anthropic_key")
+VARIABLES = {"vendor": "LLM_VENDOR", "model": "LLM_MODEL", "custom_url": "CUSTOM_LLM_URL"}      # vendor and model are for the first task
+ADDRESS = re.compile(r"https?://[^\s/]")
 NOT_CHAT = re.compile(r"embed|whisper|tts|audio|realtime|transcri|speech|image|dall-e|sora|veo|imagen|moderation|ocr|rerank|lyria|aqa", re.I)
 TOO_LONG = 2400     # seconds for one answer
 
@@ -68,37 +71,58 @@ class Choice(BaseModel):
 class Settings(BaseModel):
     tasks: dict[str, Choice | None] = {}      # null: follow the first task
     custom_url: str | None = Field(None, max_length=500)
-    keys: dict[str, str] = {}      # only ever written: left out they stay, empty they are removed
+    keys: dict[str, str] = {}      # empty removes one saved in the app, see stack.py
 
 
 class LLM:
     def __init__(self, db, agent):
         self.db, self.agent = db, agent
-        self.stack = {k: (os.environ.get(v) or "").strip() for k, v in SECRETS.items()}
+        self.stack, self.given = stack.read(SECRETS), stack.read(VARIABLES)
         self.on_change = []      # called after the settings change
         self.apply_claude()
 
     # ----- settings
 
     def secret(self, name):
-        return self.db.get_setting("secret:" + name) or self.stack[name]
+        if name in CLAUDE_KEYS and any(self.stack[k] for k in CLAUDE_KEYS): return self.stack[name]      # one way to sign in, not half of each
+        return self.stack[name] or stack.saved(self.db, name)
 
     def apply_claude(self):
         """The deck chat shares this Claude sign-in."""
-        for name in ("claude_token", "anthropic_key"):
+        for name in CLAUDE_KEYS:
             os.environ[SECRETS[name]] = self.secret(name)
         self.agent.env = credentials()
 
     def choice(self, task):
         """(vendor, model) for a task."""
-        chosen = self.db.get_setting("llm", {})
-        c = chosen.get(task) or chosen.get(next(iter(TASKS)))
+        chosen, first = self.db.get_setting("llm", {}), next(iter(TASKS))
+        c = chosen.get(task) or self.fixed() or chosen.get(first)
+        if task == first: c = self.fixed() or c
         if c: return c["vendor"], c["model"]
         old = self.db.get_setting("videos", {}).get("model")      # from before other vendors were on offer
         return CLAUDE, old if old in MODELS else self.agent.model
 
+    def fixed(self):
+        """The first task's choice, when the stack makes it."""
+        vendor = self.given["vendor"].lower()
+        if vendor != CLAUDE and vendor not in VENDORS or vendor != CLAUDE and not self.given["model"]: return None
+        return {"vendor": vendor, "model": self.given["model"] or self.agent.model}
+
+    def problems(self):
+        """What the stack gives and the app cannot use."""
+        out, vendor, url = [], self.given["vendor"].lower(), self.given["custom_url"]
+        if vendor and vendor != CLAUDE and vendor not in VENDORS: out.append(f"LLM_VENDOR is not used: it must be one of {', '.join([CLAUDE, *VENDORS])}")
+        elif vendor and not self.fixed(): out.append("LLM_VENDOR is not used: LLM_MODEL is missing")
+        elif self.given["model"] and not vendor: out.append("LLM_MODEL is not used: LLM_VENDOR is missing")
+        if url and not ADDRESS.match(url): out.append("CUSTOM_LLM_URL is not used: it must start with http:// or https://")
+        return out
+
+    def own_url(self):
+        url = self.given["custom_url"].rstrip("/")
+        return url if ADDRESS.match(url) else ""
+
     def url(self, vendor):
-        return VENDORS[vendor]["url"] or self.db.get_setting("llm_url", "")
+        return VENDORS[vendor]["url"] or self.own_url() or self.db.get_setting("llm_url", "")
 
     def ready(self, vendor):
         if vendor == CLAUDE: return self.agent.env is not None
@@ -106,21 +130,20 @@ class LLM:
 
     def public(self):
         chosen = self.db.get_setting("llm", {})
-        return {"tasks": [{"id": t, "label": label, "vendor": self.choice(t)[0], "model": self.choice(t)[1], "follows": i > 0 and t not in chosen}
+        return {"tasks": [{"id": t, "label": label, "vendor": self.choice(t)[0], "model": self.choice(t)[1], "follows": i > 0 and t not in chosen,
+                           "stack": "LLM_VENDOR and LLM_MODEL" if i == 0 and self.fixed() else None}
                           for i, (t, label) in enumerate(TASKS.items())],
                 "vendors": [{"id": CLAUDE, "label": "Claude", "site": None, "ready": self.ready(CLAUDE)},
                             *({"id": k, "label": v["label"], "site": v["site"], "ready": self.ready(k)} for k, v in VENDORS.items())],
-                "custom_url": self.url("custom"),
-                "secrets": {k: "settings" if self.db.get_setting("secret:" + k) else "stack" if self.stack[k] else None for k in SECRETS}}
+                "custom_url": self.url("custom"), "custom_url_stack": VARIABLES["custom_url"] if self.own_url() else None,
+                "problems": self.problems(), "secrets": stack.public(self.db, self.stack, SECRETS)}
 
     def configure(self, body):
         for task, c in body.tasks.items():
             if task not in TASKS or c and c.vendor != CLAUDE and c.vendor not in VENDORS: raise dk.DeckError("The app does not know that AI")
-        if set(body.keys) - set(SECRETS): raise dk.DeckError("The app does not know that key")
         url = (body.custom_url or "").strip().rstrip("/")
-        if url and not re.match(r"https?://[^\s/]", url): raise dk.DeckError("The address must start with http:// or https://")
-        for name, value in body.keys.items():
-            self.db.set_setting("secret:" + name, value.strip())
+        if url and not ADDRESS.match(url): raise dk.DeckError("The address must start with http:// or https://")
+        stack.forget(self.db, body.keys, SECRETS)
         if body.custom_url is not None:
             self.db.set_setting("llm_url", url)
         if body.tasks:
@@ -151,7 +174,7 @@ class LLM:
         """An Answer whose data fits the JSON schema. Blocks for minutes, so never call it from a request."""
         vendor, model = self.choice(task)
         if not self.ready(vendor):
-            raise Blocked("Reading needs your Claude account. Add it in the settings" if vendor == CLAUDE else f"Add the key of {self._who(vendor)} in the settings"
+            raise Blocked("Reading needs your Claude account. Set CLAUDE_CODE_OAUTH_TOKEN in Portainer" if vendor == CLAUDE else f"Set {VENDORS[vendor]['env']} in Portainer"
                           if vendor != "custom" else "Add the address of your own AI service in the settings")
         if vendor == CLAUDE:
             data, usage = asyncio.run(self._claude(model, prompt, schema, system))
@@ -290,7 +313,7 @@ def _failure(who, code, text):
         said = _message(data[0] if isinstance(data, list) and data else data)
     except ValueError:
         said = text[:300]
-    if code == 400 and re.search(r"api.?key", said, re.I) or code in (401, 403): return Blocked(f"{who} does not accept the key in the settings: {said}")
+    if code == 400 and re.search(r"api.?key", said, re.I) or code in (401, 403): return Blocked(f"{who} does not accept the key: {said}")
     if code == 402: return Blocked(f"{who} has no credit left: {said}")
     if code == 404: return Blocked(f"{who} does not have the model that is chosen in the settings: {said}")
     if code == 429: return Blocked(f"{who}'s limit was reached: {said}")

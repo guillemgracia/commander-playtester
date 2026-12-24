@@ -57,7 +57,8 @@ def vendor(web, monkeypatch):
 
 
 def use(web, name):
-    r = web.put("/api/llm", json={"tasks": {"videos": {"vendor": name, "model": "big-1"}}, "keys": {name + "_key": "s3cret"}})
+    r = web.put("/api/llm", json={"tasks": {"videos": {"vendor": name, "model": "big-1"}}})
+    main.llm.stack[name + "_key"] = "s3cret"
     assert r.status_code == 200 and "s3cret" not in r.text
 
 
@@ -107,9 +108,17 @@ def test_a_model_that_reads_half_is_caught(web, vendor):
 
 def test_settings(web, vendor):
     with pytest.raises(llm.Blocked, match="Claude account"): main.llm.ask("videos", "x", SCHEMA)
-    r = web.put("/api/llm", json={"keys": {"claude_token": "s3cret"}})
-    assert "s3cret" not in r.text and r.json()["secrets"]["claude_token"] == "settings" and main.agent.env["CLAUDE_CODE_OAUTH_TOKEN"] == "s3cret"
-    assert web.put("/api/llm", json={"keys": {"claude_token": ""}}).json()["secrets"]["claude_token"] is None
+    assert "Portainer" in web.put("/api/llm", json={"keys": {"claude_token": "s3cret"}}).json()["detail"]
+    main.db.set_setting("secret:claude_token", "s3cret")      # from when the app took keys
+    main.llm.apply_claude()
+    r = web.get("/api/llm")
+    assert "s3cret" not in r.text and r.json()["secrets"]["claude_token"] == {"variable": "CLAUDE_CODE_OAUTH_TOKEN", "stack": False, "saved": True}
+    assert main.agent.env["CLAUDE_CODE_OAUTH_TOKEN"] == "s3cret"
+    main.llm.stack["anthropic_key"] = "stack"                 # one sign-in, and the stack's goes first
+    main.llm.apply_claude()
+    assert main.agent.env == {"CLAUDE_CODE_OAUTH_TOKEN": "", "ANTHROPIC_API_KEY": "stack"}
+    main.llm.stack["anthropic_key"] = ""
+    assert not web.put("/api/llm", json={"keys": {"claude_token": ""}}).json()["secrets"]["claude_token"]["saved"] and main.agent.env is None
     assert web.get("/api/llm/openai/models").status_code == 400
     for bad in ({"custom_url": "file:///x"}, {"keys": {"github_token": "x"}}, {"tasks": {"videos": {"vendor": "x", "model": "y"}}}):
         assert web.put("/api/llm", json=bad).status_code == 400
@@ -118,3 +127,15 @@ def test_settings(web, vendor):
     SCRIPT[:] = [(200, '<think>{hm}</think>{"n": 1}', "stop")]
     assert main.llm.ask("second", "x", SCHEMA).data == {"n": 1} and REQUESTS[0]["auth"] is None
     assert web.put("/api/llm", json={"tasks": {"second": None}}).json()["tasks"][1]["follows"]
+
+
+def test_the_stack_chooses_the_model(web, vendor, monkeypatch):
+    use(web, "openai")
+    def given(**kw): monkeypatch.setattr(main.llm, "given", {"vendor": "", "model": "", "custom_url": "", **kw}); return web.get("/api/llm").json()
+    r = given(vendor="Gemini", model="g-1", custom_url="http://pc:1/v1/")
+    assert [(t["vendor"], t["model"], bool(t["stack"])) for t in r["tasks"]] == [("gemini", "g-1", True), ("gemini", "g-1", False)]
+    assert r["custom_url"] == "http://pc:1/v1" and r["custom_url_stack"] == "CUSTOM_LLM_URL" and r["problems"] == []
+    for bad in ({"vendor": "x", "model": "y"}, {"vendor": "openai"}, {"model": "y"}, {"custom_url": "pc"}):
+        r = given(**bad)
+        assert len(r["problems"]) == 1 and r["tasks"][0]["model"] == "big-1" and not r["custom_url_stack"]
+    assert given(vendor="claude")["tasks"][0]["model"] == main.agent.model

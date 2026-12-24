@@ -3,10 +3,11 @@ import io
 import json
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 
-from app import decks as dk, llm, videos as v
+from app import decks as dk, llm, stack, videos as v
 from tests.test_app import claude, main, web  # noqa: F401
 
 DECKS = {"Omnath, Locus of Creation": ["Misty Rainforest", "Forest", "Arbor Elf", "Island", "Harabaz Druid"],
@@ -153,9 +154,13 @@ def test_word_and_subtitle_files():
 
 
 def test_secrets_are_never_sent_back(web, vids):
-    r = web.put("/api/videos/config", json={"github_token": "s3cret", "limit": 2, "channels": ["@a", " ", "@a"]})
-    assert "s3cret" not in r.text and r.json()["secrets"]["github_token"] == "settings" and r.json()["channels"] == ["@a"]
-    assert web.put("/api/videos/config", json={"github_token": ""}).json()["secrets"]["github_token"] is None
+    assert "Portainer" in web.put("/api/videos/config", json={"github_token": "s3cret"}).json()["detail"]
+    main.db.set_setting("secret:github_token", "s3cret")      # from when the app took keys
+    r = web.put("/api/videos/config", json={"limit": 2, "channels": ["@a", " ", "@a"]})
+    assert "s3cret" not in r.text and r.json()["secrets"]["github_token"]["saved"] and r.json()["channels"] == ["@a"] and vids.secret("github_token") == "s3cret"
+    vids.stack["github_token"] = "stack"
+    assert vids.secret("github_token") == "stack"
+    assert web.put("/api/videos/config", json={"github_token": ""}).json()["secrets"]["github_token"] == {"variable": "GITHUB_TOKEN", "stack": True, "saved": False}
     assert web.put("/api/videos/config", json={"github_repo": "a/b/../c"}).status_code == 422
 
 
@@ -199,7 +204,8 @@ def services(monkeypatch):
 def test_search_fetches_new_videos_once(web, vids, monkeypatch, services, name):
     answer(monkeypatch, game())
     assert "key" in web.post("/api/videos/search").json()["detail"]
-    web.put("/api/videos/config", json={name + "_key": "k", "limit": 2})
+    vids.stack[name + "_key"] = "k"
+    web.put("/api/videos/config", json={"limit": 2})
     vids.search()
     assert len(web.get("/api/videos").json()["videos"]) == 2
     vids.search()
@@ -215,7 +221,7 @@ def test_search_fetches_new_videos_once(web, vids, monkeypatch, services, name):
 def test_the_next_service_takes_over(web, vids, monkeypatch, services):
     calls, spent = services
     answer(monkeypatch, game())
-    web.put("/api/videos/config", json={"transcriptapi_key": "k", "scrapecreators_key": "k"})
+    vids.stack.update(transcriptapi_key="k", scrapecreators_key="k")
     spent.append("transcriptapi.com")
     upload(web, text="")
     assert step(vids) and only(web)["status"] == "verified"
@@ -233,7 +239,7 @@ def test_finished_games_go_to_github_once(web, vids, monkeypatch):
     monkeypatch.setattr(v.httpx, "put", lambda url, json, **k: sent.append((url, json)) or Reply(codes.pop(0)))
     codes = [403, 201]
     answer(monkeypatch, game())
-    web.put("/api/videos/config", json={"github_token": "t"})
+    vids.stack["github_token"] = "t"
     upload(web)
     step(vids)
     step(vids)
@@ -259,3 +265,22 @@ def test_claude_reads_the_transcript(web, vids, claude, monkeypatch):
     claude.SCRIPT[:] = [("rate_limit_error", 429)]
     web.post("/api/videos/abcdefghijk/retry")
     assert not step(vids) and "limit is used up" in web.get("/api/videos").json()["blocked"]
+
+
+def test_the_stack_wins_over_the_app(web, vids, monkeypatch):
+    web.put("/api/videos/config", json={"limit": 2, "min_ok": 50})
+    for k, x in {"VIDEO_CHANNELS": "@a, @b\n@a", "VIDEO_LIMIT": "7", "VIDEO_DAILY": "true", "VIDEO_MIN_OK": "900", "GITHUB_UPLOAD": "false", "GITHUB_REPO": ""}.items(): monkeypatch.setenv(k, x)
+    given, problems = stack.settings(v.VARIABLES, v.Config, lists=["channels"])
+    assert given == {"channels": ["@a", "@b"], "limit": 7, "daily": True, "github_upload": False}
+    assert len(problems) == 1 and problems[0].startswith("VIDEO_MIN_OK is not used")
+    monkeypatch.setattr(vids, "given", given)
+    r = web.put("/api/videos/config", json={"limit": 3, "min_plays": 9}).json()
+    assert (r["limit"], r["min_plays"], r["min_ok"]) == (7, 9, 50) and r["stack"]["limit"] == "VIDEO_LIMIT" and "min_ok" not in r["stack"]
+    monkeypatch.setattr(vids, "given", {})
+    assert vids.config()["limit"] == 2
+
+
+def test_every_variable_is_in_the_compose_file():
+    text = (Path(__file__).parents[2] / "docker-compose.yml").read_text()
+    for name in [*v.VARIABLES.values(), *llm.VARIABLES.values()]: assert f"{name}: ${{{name}:-" in text
+    for name in [*v.SECRETS.values(), *llm.SECRETS.values(), "APP_PASSWORD"]: assert f"{name}: ${{{name}:-}}" in text      # and holds no key
