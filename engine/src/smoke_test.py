@@ -17,7 +17,7 @@ for _ in range(120):
 print("health", h)
 decks = [open(p, encoding="utf-8").read() for p in sorted(glob.glob(os.path.join(glob.escape(d), "*.dck")))[:4]]
 print("check ok deck", call("POST", "/check", {"dck": decks[0]}))
-print("check bad card", call("POST", "/check", {"dck": decks[0] + "\n[Main]\n1 Not A Real Card\n1 Fire // Ice\n1 Delver of Secrets"}))
+print("check bad card", call("POST", "/check", {"dck": decks[0] + "\n[Main]\n1 Not A Real Card\n1 Fire // Ice\n1 Mana Clash\n1 Ringsight\n1 Delver of Secrets"}))
 seats = [{"name": f"Player {i}", "dck": x} for i, x in enumerate(decks)]
 if len(sys.argv) > 3: seats[0]["ai"] = sys.argv[3]
 print("bad request", call("POST", "/games", {"id": "x", "seed": 1, "seats": seats[:3]}))
