@@ -251,7 +251,9 @@ def looks_like_game(text):
 
 
 def has_word(words, title):
-    return any(re.search(rf"(?<!\w){re.escape(w)}s?(?!\w)", title, re.I) for w in words)
+    """Whether one of the words is in the title, also as a plural. A # stands for a number, as in "command zone #"."""
+    title = title.replace("’", "'")
+    return any(re.search(r"(?<!\w)" + re.escape(w.replace("’", "'")).replace(r"\#", r"#?\d+") + r"s?(?!\w)", title, re.I) for w in words)
 
 
 def promising(video, c):
@@ -397,9 +399,19 @@ def tags(video, game, by_seat):
 
 # ---------- 6. Settings
 
+# Chosen on 2026-12-24 with the titles of 3,800 real videos. "Booster", "banned", "upgrade" and "secret lair" alone would rule out real games.
+SKIP = ["command zone #", "cz #", "the command zone |", "command zone live", "roundtable", "deck talk", "behind the scenes", "behind-the-scenes", "game show", "yule log",
+        "podcast", "debate", "interview", "q&a", "explained", "tier list", "deck tech", "deck reveal", "set review", "review", "preview card", "unboxing", "spoiler",
+        "upgrade guide", "how to", "tips", "top 5", "top 10", "top ten", "most powerful new", "most powerful planeswalker", "best new", "most expensive", "reprint",
+        "buy", "worth it", "product", "secret lair drop", "new secret lair", "booster box", "booster pack", "what went wrong", "what's wrong", "problem", "ban list",
+        "commander bans", "should be banned", "unban", "bracket system",
+        "standard", "modern gameplay", "in modern", "modern discard", "pioneer", "legacy", "premodern", "pauper", "power cube", "peasant cube", "proliferate cube",
+        "canadian highlander", "dandân", "riftbound", "flesh and blood", "yugioh gameplay", "red dragon inn"]
+FIRST_SKIP = ["deck tech", "top 5", "top 10", "top ten", "upgrade", "unboxing", "set review", "spoiler", "podcast", "how to build", "ban list", "banned"]      # until then
+TOO_BROAD = ("booster", "banned", "upgrade", "secret lair")
 DEFAULTS = {"channels": ["@TolarianCommunityCollege"], "limit": 5, "daily": False,
             "title_words": ["commander", "edh", "cedh", "game knights", "shuffle up"],
-            "title_skip": ["deck tech", "top 5", "top 10", "top ten", "upgrade", "unboxing", "set review", "spoiler", "podcast", "how to build", "ban list", "banned"],
+            "title_skip": SKIP,
             "min_plays": 30, "min_ok": 90, "rounds": 2,
             "github_repo": "guillemgracia/commander-playtester", "github_branch": "main", "github_upload": True}
 SECRETS = {"transcriptapi_key": "TRANSCRIPT_API_KEY", "supadata_key": "SUPADATA_API_KEY",
@@ -418,7 +430,7 @@ class Config(BaseModel):
     limit: int | None = Field(None, ge=1, le=100)      # games of channels the AI reads per day
     daily: bool | None = None                          # work through the channels, and look for new videos every day
     title_words: list[str] | None = Field(None, max_length=100)
-    title_skip: list[str] | None = Field(None, max_length=100)
+    title_skip: list[str] | None = Field(None, max_length=200)
     min_plays: int | None = Field(None, ge=1, le=500)
     min_ok: int | None = Field(None, ge=0, le=100)
     rounds: int | None = Field(None, ge=0, le=5)       # how often the judge may send a game back to the AI
@@ -471,6 +483,7 @@ class Videos:
         db.run("UPDATE videos SET status='waiting' WHERE status='working'")
         for r in db.all("SELECT id FROM videos WHERE status='waiting'"):      # until 2026-12-24 a video waited before it had its transcript
             if not (self.texts / f"{r['id']}.txt").exists(): db.run("UPDATE videos SET status='listed', by_hand=1 WHERE id=?", r["id"])
+        self.better_words()
         self.sort()
         llm.on_change.append(self.resume)
 
@@ -478,6 +491,16 @@ class Videos:
 
     def config(self):
         return {**DEFAULTS, **self.db.get_setting("videos", {}), **self.given}
+
+    def better_words(self):
+        """Once: puts the list of 2026-12-24 in a saved one. Words the person added stay, and first ones they took out stay out."""
+        mine = self.db.get_setting("videos", {})
+        if mine.get("title_skip") is not None and not self.db.get_setting("videos_words"):
+            had = [w.lower() for w in mine["title_skip"]]
+            new = [w for w in SKIP if w not in FIRST_SKIP or w in had]
+            new += [w for w in mine["title_skip"] if w.lower() not in (*SKIP, *TOO_BROAD)]
+            self.db.set_setting("videos", {**mine, "title_skip": new[:200]})
+        self.db.set_setting("videos_words", 1)
 
     def secret(self, name):
         return self.stack[name] or stack.saved(self.db, name)
@@ -578,12 +601,14 @@ class Videos:
         return self.db.one("SELECT * FROM channels WHERE name=?", name)
 
     def sort(self):
-        """Puts the listed videos on the right side of the title rules, except the ones the person moved."""
+        """Puts the videos the AI hasn't read on the right side of the title rules, except the ones the person moved. Transcripts stay."""
         c = self.config()
         with self.db.together():
-            for v in self.db.all("SELECT id, title, seconds, status FROM videos WHERE status IN ('listed','aside') AND manual=0 AND by_hand=0"):
-                status = "listed" if promising(v, c) else "aside"
-                if status != v["status"]: self.db.run("UPDATE videos SET status=? WHERE id=?", status, v["id"])
+            for v in self.db.all("SELECT id, title, seconds, status FROM videos WHERE status IN ('listed','aside','waiting') AND manual=0 AND by_hand=0"):
+                paid = (self.texts / f"{v['id']}.txt").exists()      # it is full of game talk, so only the words against it count
+                good = not has_word(c["title_skip"], v["title"]) if paid else promising(v, c)
+                if good != (v["status"] != "aside") and not (self.drafts / f"{v['id']}.json").exists():
+                    self.db.run("UPDATE videos SET status=? WHERE id=? AND status=?", "listed" if good else "aside", v["id"], v["status"])
 
     def keep(self, channel, found, newer):
         """Stores videos that come newest first: after the ones that are known, or before them."""

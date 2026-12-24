@@ -72,7 +72,7 @@ The token gives access to your plan: keep it in Portainer only. Your plan is for
 With **Work through these channels** on, the app does this for every channel:
 
 1. Lists its videos from today back to the first one. TranscriptAPI and ScrapeCreators give titles, Supadata doesn't, and Apify can't list. So set a key of one of the first two: without titles, a credit goes to every video.
-2. Picks the likely games by title and length. **Check the titles** shows both lists, and you can move videos between them. Before you turn it on, **List the channels** does only these two steps.
+2. Picks the likely games by title and length. In the word lists, a `#` stands for a number. **Check the titles** shows both lists, and you can move videos between them. Before you turn it on, **List the channels** does only these two steps.
 3. Fetches the transcripts from the oldest game to today. When all allowances are used up it pauses, tries again every few hours, and goes on where it was. Every transcript is kept in the `data` volume, so none is paid for twice.
 4. Looks for new videos once a day. If that costs a credit, it waits until the older games of that channel are fetched.
 

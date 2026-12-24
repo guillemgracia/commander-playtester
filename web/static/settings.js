@@ -60,7 +60,7 @@ async function drawSettings() {
   if (page !== PAGES['#/settings']) return;
   const said = (name, hint) => (c.stack[name] || hint) && h('small', {}, c.stack[name] ? fromStack(c.stack[name]) : hint);
   const input = (name, label, props = {}, hint) => h('label', {class: name === 'github_repo' && 'wide'}, label, h('input', {id: 'set-' + name, name, value: c[name], disabled: !!c.stack[name], ...props}), said(name, hint));
-  const words = (name, label, hint) => h('label', {class: 'wide'}, label, h('textarea', {id: 'set-' + name, name, rows: 2, disabled: !!c.stack[name]}, c[name].join(', ')), said(name, hint));
+  const words = (name, label, hint) => h('label', {class: 'wide'}, label, h('textarea', {id: 'set-' + name, name, rows: name === 'title_skip' ? 6 : 2, disabled: !!c.stack[name]}, c[name].join(', ')), said(name, hint));
   const check = (name, label, hint) => h('label', {class: 'check wide'}, h('input', {id: 'set-' + name, name, type: 'checkbox', checked: c[name], disabled: !!c.stack[name]}), h('span', {}, label, said(name, hint)));
   const note = h('p', {class: 'small', role: 'status'}), go = h('button', {}, 'Save settings');
   const pickers = Object.fromEntries(ai.tasks.map(t => [t.id, aiPicker(ai, t)]));
@@ -88,7 +88,7 @@ async function drawSettings() {
       check('daily', 'Work through these channels', 'Lists each channel back to its first video, fetches the transcripts of its likely games from the oldest to today, and then looks for new videos every day. It pauses when the free transcripts run out and goes on when they renew.'),
       input('limit', 'Games the AI reads per day', {type: 'number', min: 1, max: 100, required: true}, 'The limit protects your AI allowance. Transcripts above it wait for the next day. Your own transcripts don\'t count.'),
       words('title_words', 'Words that mark a game', 'A title needs one of them, separated by commas. Videos under 20 minutes are left out.'),
-      words('title_skip', 'Words that rule one out', 'Each video left out saves a transcript.'))),
+      words('title_skip', 'Words that rule one out', 'Each video left out saves a transcript. A # stands for a number: "command zone #" rules out The Command Zone 47.'))),
     h('section', {}, h('h3', {}, 'Transcript services'), h('div', {class: 'form'},
       h('p', {class: 'small wide'}, 'One key is enough, set in Portainer under the name shown here. With more, the app uses them from top to bottom and moves on when one has no free transcripts left. Don\'t add a payment method to these accounts, so they can\'t charge you.'),
       ...c.services.map(s => keyRow(c, s.key, s.label + ' key', ['Free: ' + s.free + '. ', link(s.site, 'Get a key')])))),
@@ -208,6 +208,6 @@ function showUpload() {
 }
 
 // Redrawn only on arrival and after a save, so half-typed settings survive.
-PAGES['#/settings'] = {draw: () => $('.set') ? Promise.all([drawUsers(), drawVideos()]) : drawSettings()};
+PAGES['#/settings'] = {draw: () => $('#videos') ? Promise.all([drawUsers(), drawVideos()]) : drawSettings()};
 const mark = () => { const a = $('#settings'); location.hash === '#/settings' ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); };
 addEventListener('hashchange', mark); mark();

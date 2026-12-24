@@ -489,3 +489,35 @@ def test_every_variable_is_in_the_compose_file():
     text = (Path(__file__).parents[2] / "docker-compose.yml").read_text()
     for name in [*v.VARIABLES.values(), *llm.VARIABLES.values()]: assert f"{name}: ${{{name}:-" in text
     for name in [*v.SECRETS.values(), *llm.SECRETS.values(), "APP_PASSWORD"]: assert f"{name}: ${{{name}:-}}" in text      # and holds no key
+
+
+def test_the_words_know_games_from_talk():
+    c = v.DEFAULTS
+    good = lambda t: v.promising({"title": t, "seconds": 4000}, c)
+    for t in ("One More Mana vs Command Zone | Extra Turns 42 | Magic: The Gathering Commander Gameplay", "We Play w/ BANNED Cards (ft. Crim) | Extra Turns 73 | Commander Gameplay",
+              "Rachel Weeks Tries Booster Tutor Commander! Shuffle Up & Play 67", "Commander Cube w/ Brandon Sanderson | Game Knights 31 | EDH Gameplay",
+              "Modern Horizons 3 w/ Andrew Dismukes | Game Knights 70 | MTG Commander EDH", "Aetherdrift Commander First Look | Commander at Home Episode 57"):
+        assert good(t), t
+    for t in ("EDH vs Modern | The Command Zone 47", "Most Wanted Reprints | The Command Zone #84 | EDH", "Game Knights: Roundtable – M21 | 04 | Commander", "Is Infect Too Strong? | The Command Zone | Commander EDH",
+              "Don’t Buy Aetherdrift! 5 New Commander Cards", "Splinter Twin vs Birthing Pod In Modern | Shuffle Up & Play #2", "What’s Wrong With Your Commander Deck?"):
+        assert not good(t), t
+
+
+def test_better_words_reach_a_saved_list_once(web, vids):
+    vids.db.set_setting("videos_words", None)
+    vids.db.set_setting("videos", {"title_skip": ["deck tech", "top 5", "booster", "ban", "My word"]})
+    vids.better_words()
+    words = vids.config()["title_skip"]
+    assert {"command zone #", "booster box", "ban", "My word", "deck tech"} <= set(words) and not {"booster", "podcast"} & set(words)
+    vids.db.set_setting("videos", {"title_skip": ["booster"]})
+    vids.better_words()
+    assert vids.config()["title_skip"] == ["booster"]
+
+
+def test_new_words_also_spare_the_ai(web, vids):
+    vids.add({"id": "talk", "title": "EDH talk"}, "waiting")
+    (vids.texts / "talk.txt").write_text("kept")
+    vids.configure(v.Config(title_skip=["talk"]))
+    assert vids.db.one("SELECT status FROM videos WHERE id='talk'")["status"] == "aside" and (vids.texts / "talk.txt").exists()
+    vids.pick("talk", True)
+    assert vids.db.one("SELECT status FROM videos WHERE id='talk'")["status"] == "listed"
