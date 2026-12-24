@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from . import decks as dk
 from .agent import MODELS, Agent
 from .db import DB
+from .judge import Judge, routes as judge_routes
 from .llm import LLM, routes as llm_routes
 from .matches import Matches
 from .runner import Engine, Runner
@@ -41,6 +42,7 @@ sync = Sync(db, int(os.environ.get("SYNC_HOUR", "4")))
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
 llm = LLM(db, agent)
 videos = Videos(db, DATA, llm)
+match_judge = Judge(db, matches, llm, lambda names: learn_cards(names))
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 
@@ -56,6 +58,7 @@ async def lifespan(_):
 app = FastAPI(title="Commander playtester", lifespan=lifespan)
 app.include_router(video_routes(videos))
 app.include_router(llm_routes(llm))
+app.include_router(judge_routes(match_judge))
 app.add_middleware(GZipMiddleware, minimum_size=20_000)
 
 
