@@ -1,0 +1,5 @@
+# One YouTube channel per line: @handle, channel link or UC... id. Lines with # are ignored.
+@TolarianCommunityCollege
+# Not checked yet: confirm these handles on YouTube, then remove the "# " in front.
+# @commandcast
+# @MTGGoldfishCommander
