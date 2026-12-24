@@ -22,7 +22,7 @@ Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker
 ## API
 
 - `GET /health`: `ok`, `forge_version`, `ais`, `ai_details` (`id`, `label`, `description`), `workers`, `busy`, `replays`. Returns 503 until Forge has loaded.
-- `POST /check` `{"dck"}`: `{"unsupported": [...], "weak": [...]}`: the cards Forge lacks, and those its AI plays badly and mostly leaves in hand (Forge's own mark, minus the cards `hints.txt` takes it from).
+- `POST /check` `{"dck"}`: `{"unsupported": [...], "weak": [...]}`: the cards Forge lacks, and those its AI plays badly and mostly leaves in hand (Forge's own mark, minus the cards `hints.txt` frees, plus the ones it calls `Weak`).
 - `POST /games` `{"id", "seed", "timeout_s", "seats": [{"name", "dck", "ai"} x4]}`: 202. Repeating an id starts nothing new.
 - `GET /games/{id}`: `status` (`queued`, `running`, `done`, `failed`), `error`, `result`.
 - `GET /games/{id}/log`: readable game log. `GET /games/{id}/replay`: the game as a gzipped replay, 404 when there is none. `DELETE /games/{id}`: cancels and forgets the game.
@@ -33,6 +33,8 @@ A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` tru
 ## Teaching the AI a card
 
 What a card does comes from Forge's card files, which we leave as they are. When the AI should play it can be adjusted in `hints.txt`, a text file with one hint per line; its first lines explain the settings. A change takes effect with the next image, and a line that can't be applied stops the build.
+
+`src/find_weak.py` looks through recorded games for cards the AI never casts or casts for nothing. Use it to find candidates for `Weak`.
 
 ## Patches to Forge
 

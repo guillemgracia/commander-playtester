@@ -25,6 +25,9 @@ final class Hints {
         return problems;
     }
 
+    /** Cards that hints.txt calls weak, though Forge doesn't mark them. */
+    static final Set<String> WEAK = new TreeSet<>();
+
     private static String apply(String name, String setting, String value) throws ReflectiveOperationException {
         PaperCard card = FModel.getMagicDb().getCommonCards().getCard(name);
         // For an unknown name Forge may answer with a stand-in, so compare.
@@ -36,6 +39,10 @@ final class Hints {
                 Field hints = CardRules.class.getDeclaredField("aiHints");
                 hints.setAccessible(true);
                 hints.set(card.getRules(), new CardAiHints(false, h.getRemRandomDecks(), h.getRemNonCommanderDecks(), h.getDeckHints(), h.getDeckNeeds(), h.getDeckHas()));
+                return null;
+            case "Weak":
+                if (!value.equals("yes")) { return "Weak can only be yes"; }
+                WEAK.add(card.getRules().getName());
                 return null;
             case "NeedsToPlay":
                 set(card, "NeedsToPlay", value);
