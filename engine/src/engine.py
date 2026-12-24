@@ -1,5 +1,5 @@
 """HTTP front for the Forge simulation: one game per request, played by a pool of warm PodRunner processes."""
-import gzip, json, os, queue, re, shutil, subprocess, threading, time, unicodedata, uuid
+import collections, gzip, json, os, queue, re, shutil, subprocess, threading, time, unicodedata, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
@@ -42,6 +42,7 @@ MAX_BODY = 4 << 20
 
 games, lock, jobs = {}, threading.Lock(), queue.Queue()
 ready = threading.Event()
+starting = threading.Lock()   # one Forge at a time: two creating their profile folders at once can fail
 
 
 def folder(g):
@@ -75,18 +76,24 @@ class Worker(threading.Thread):
     def __init__(self, n):
         super().__init__(daemon=True)
         self.n, self.proc, self.current = n, None, None
+        self.errors = collections.deque(maxlen=25)   # the last lines Forge wrote to stderr
 
     def start_runner(self):
-        cmd = ["java", f"-Xmx{HEAP}", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-Djava.awt.headless=true",
-               f"-Drecord={str(RECORD).lower()}", f"-Dreplay={str(REPLAYS).lower()}",
-               "-cp", f"{LAB}/build:{JAR}", "PodRunner", "-", os.path.join(DATA, "logs"), f"{LAB}/profiles", "900"]
-        if self.n == 0:
-            cmd.append(CARDS)
-        self.proc = subprocess.Popen(cmd, cwd=FORGE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
-        if not self.wait_for("READY"):
-            raise RuntimeError("Forge did not start")
-        ready.set()
+        with starting:
+            cmd = ["java", f"-Xmx{HEAP}", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8", "-Djava.awt.headless=true",
+                   f"-Drecord={str(RECORD).lower()}", f"-Dreplay={str(REPLAYS).lower()}",
+                   "-cp", f"{LAB}/build:{JAR}", "PodRunner", "-", os.path.join(DATA, "logs"), f"{LAB}/profiles", "900"]
+            if not ready.is_set():
+                cmd.append(CARDS)   # written before READY, so /check works as soon as /health is ok
+            self.errors.clear()
+            self.proc = subprocess.Popen(cmd, cwd=FORGE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+            reader = threading.Thread(target=self.errors.extend, args=(self.proc.stderr,), daemon=True)
+            reader.start()
+            if not self.wait_for("READY"):
+                reader.join(5)
+                raise RuntimeError("Forge did not start. Its last messages:\n" + "".join(self.errors))
+            ready.set()
 
     def wait_for(self, prefix):
         for line in self.proc.stdout:
@@ -102,7 +109,7 @@ class Worker(threading.Thread):
                     self.start_runner()
                 self.play(jobs.get())
             except Exception as e:  # keep the pool alive whatever one game does
-                print(f"worker {self.n}: {e!r}", flush=True)
+                print(f"worker {self.n}: {type(e).__name__}: {e}", flush=True)
                 time.sleep(2)
 
     def play(self, g):
@@ -122,6 +129,8 @@ class Worker(threading.Thread):
             self.proc.stdin.flush()
             self.wait_for(f"POD {g['key']} ")
             if not os.path.exists(log):
+                if games.get(g["id"]) is g:   # not cancelled
+                    print(f"worker {self.n}: Forge stopped during a game. Its last messages:\n" + "".join(self.errors), flush=True)
                 update(g, status="failed", error="The Forge process stopped before the game finished.")
                 return
             if RECORD and os.path.exists(os.path.join(DATA, "logs", g["key"] + ".jsonl.gz")):
