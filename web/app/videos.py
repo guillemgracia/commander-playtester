@@ -1,6 +1,7 @@
 """Turns creators' videos and uploaded transcripts into short, checked Commander game logs.
 
-One worker takes videos from a queue: transcript, is it a Commander game, reduce it with an AI model, verify, tag, upload to GitHub.
+One worker lists the channels and takes their games from a queue: transcript, is it a Commander game, reduce it with an AI model, verify,
+tag, upload to GitHub.
 Finished games are JSON files in `matches/`, next to the database; doubtful ones wait in `review/`. Full transcripts never leave the PC.
 """
 import base64
@@ -27,6 +28,7 @@ from .llm import Blocked, Problem
 
 log = logging.getLogger("videos")
 
+SHORTEST = 20 * 60      # seconds. No game of four players is shorter
 GITHUB = "https://api.github.com"
 FOLDER = "dataset/games/youtube"
 VIDEO = re.compile(r"(?:v=|youtu\.be/|/live/|/shorts/|/embed/|^)([\w-]{11})(?:[?&#/]|$)")
@@ -87,7 +89,7 @@ class Spent(Exception):
 
 
 class TranscriptAPI:
-    """The API of youtubetotranscript.com. A transcript is 1 credit, a channel's newest 15 videos are free."""
+    """The API of youtubetotranscript.com. A transcript or a page of a channel is 1 credit, a channel's newest 15 videos are free."""
     label, site, free = "TranscriptAPI", "https://transcriptapi.com", "100 once"
 
     def __init__(self, key):
@@ -100,6 +102,12 @@ class TranscriptAPI:
         data = self.get("channel/latest", channel=channel)
         return data and [{"id": v["videoId"], "title": v["title"], "channel": v.get("author"), "published": v.get("published"),
                           "description": v.get("description")} for v in data["results"]]
+
+    def page(self, channel, token):
+        """About 100 videos, newest first, and the mark of the next page."""
+        data = self.get("channel/videos", **({"continuation": token} if token else {"channel": channel}))
+        return data and ([{"id": v["videoId"], "title": v.get("title"), "seconds": seconds(v.get("lengthText"))} for v in data.get("results") or []],
+                         data.get("has_more") and (data.get("continuation_token") or data.get("continuation")) or None)
 
     def transcript(self, vid):
         """The text and what else came with it."""
@@ -118,9 +126,10 @@ class Supadata:
     def get(self, path, **params):
         return fetch(f"https://api.supadata.ai/v1/{path}", params, {"x-api-key": self.key}, nothing=(206, 400, 403, 404, 422))
 
-    def latest(self, channel):
-        data = self.get("youtube/channel/videos", id=channel, limit=15, type="video")
-        return data and [{"id": i} for i in data["videoIds"]]
+    def page(self, channel, token):
+        """The whole channel for 1 credit, but without titles."""
+        data = self.get("youtube/channel/videos", id=channel, limit=5000, type="video")
+        return data and ([{"id": i} for i in data["videoIds"]], None)
 
     def details(self, vid):
         data = self.get("metadata", url=watch(vid))
@@ -148,12 +157,14 @@ class ScrapeCreators:
     def get(self, path, **params):
         return fetch(f"https://api.scrapecreators.com/v1/youtube/{path}", params, {"x-api-key": self.key})
 
-    def latest(self, channel):
+    def page(self, channel, token):
+        """About 30 videos, newest first, and the mark of the next page."""
         known = re.search(r"\bUC[\w-]{22}\b", channel)
         who = {"channelId": known[0]} if known else {"handle": re.split(r"[/?]", channel.split("@")[-1])[0]}
-        data = self.get("channel-videos", sort="latest", **who)
-        return data and [{"id": v["id"], "title": v.get("title"), "channel": (v.get("channel") or {}).get("title"),
-                          "published": v.get("publishedTime")} for v in data.get("videos") or []]
+        data = self.get("channel-videos", sort="latest", **who, **({"continuationToken": token} if token else {}))
+        return data and ([{"id": v["id"], "title": v.get("title"), "channel": (v.get("channel") or {}).get("title"), "published": v.get("publishedTime"),
+                           "seconds": v.get("lengthSeconds") or seconds(v.get("lengthText"))} for v in data.get("videos") or []],
+                         data.get("continuationToken") or None)
 
     def details(self, vid):
         data = self.get("video", url=watch(vid))
@@ -166,7 +177,7 @@ class ScrapeCreators:
 
 
 class Apify:
-    """The actor om_kh/youtube-channel-transcripts, about $0.001 per transcript. It has no descriptions."""
+    """The actor om_kh/youtube-channel-transcripts, about $0.005 per transcript. It can't list a channel without fetching every transcript."""
     label, site, free = "Apify", "https://apify.com/om_kh/youtube-channel-transcripts", "$5 of use a month"
 
     def __init__(self, key):
@@ -174,18 +185,25 @@ class Apify:
 
     def run(self, source, count):
         rows = fetch("https://api.apify.com/v2/actors/om_kh~youtube-channel-transcripts/run-sync-get-dataset-items", {"maxTotalChargeUsd": 0.1},
-                     {"Authorization": f"Bearer {self.key}"}, {"sources": [source], "maxVideos": count, "maxVideosPerSource": count, "includeSegments": False})
-        return [{"id": r["video_id"], "title": r.get("title"), "channel": r.get("channel"), "published": r.get("published_at"), "text": r.get("text")}
+                     {"Authorization": f"Bearer {self.key}"}, {"sources": [source], "maxVideos": count, "includeSegments": False})
+        return [{"id": r["video_id"], "title": r.get("title"), "channel": r.get("channel"), "published": r.get("published_at"), "text": r.get("text"),
+                 "description": r.get("description")}
                 for r in rows or [] if r.get("video_id")]
-
-    def latest(self, channel):
-        return self.run(channel, 10) or None
 
     def transcript(self, vid):
         return next(iter(self.run(watch(vid), 1)), None)
 
 
 SERVICES = {"transcriptapi": TranscriptAPI, "supadata": Supadata, "scrapecreators": ScrapeCreators, "apify": Apify}
+LISTERS = ("transcriptapi", "scrapecreators", "supadata")      # who can list a channel. The ones that give titles go first
+
+
+def seconds(text):
+    """1:02:03 as a number, None when it isn't a length."""
+    if not re.fullmatch(r"\d+(:\d\d){1,2}", text or ""): return None
+    total = 0
+    for part in text.split(":"): total = total * 60 + int(part)
+    return total
 
 
 def watch(vid):
@@ -215,6 +233,16 @@ def fetch(url, params, headers, body=None, nothing=(400, 404, 422)):
 def looks_like_game(text):
     """A cheap first filter, so the model only reads videos that are full of game talk."""
     return len(text) > 15000 and len(re.findall(TERMS, text, re.I)) * 1000 / len(text) > 1
+
+
+def has_word(words, title):
+    return any(re.search(rf"(?<!\w){re.escape(w)}s?(?!\w)", title, re.I) for w in words)
+
+
+def promising(video, c):
+    """Whether the title and length suggest a game, so that credits aren't spent on the rest. Without a title nobody can tell."""
+    if video["seconds"] and video["seconds"] < SHORTEST: return False
+    return not video["title"] or has_word(c["title_words"], video["title"]) and not has_word(c["title_skip"], video["title"])
 
 
 def read_upload(name, data):
@@ -353,19 +381,28 @@ def tags(video, game, by_seat):
 
 # ---------- 6. Settings
 
-DEFAULTS = {"channels": ["@TolarianCommunityCollege"], "limit": 5, "daily": False, "min_plays": 30, "min_ok": 90,
+DEFAULTS = {"channels": ["@TolarianCommunityCollege"], "limit": 5, "daily": False,
+            "title_words": ["commander", "edh", "cedh", "game knights", "shuffle up"],
+            "title_skip": ["deck tech", "top 5", "top 10", "top ten", "upgrade", "unboxing", "set review", "spoiler", "podcast", "how to build", "ban list", "banned"],
+            "min_plays": 30, "min_ok": 90,
             "github_repo": "guillemgracia/commander-playtester", "github_branch": "main", "github_upload": True}
 SECRETS = {"transcriptapi_key": "TRANSCRIPT_API_KEY", "supadata_key": "SUPADATA_API_KEY",
            "scrapecreators_key": "SCRAPECREATORS_API_KEY", "apify_key": "APIFY_TOKEN",
            "github_token": "GITHUB_TOKEN"}
-VARIABLES = {"channels": "VIDEO_CHANNELS", "limit": "VIDEO_LIMIT", "daily": "VIDEO_DAILY", "min_plays": "VIDEO_MIN_PLAYS", "min_ok": "VIDEO_MIN_OK",
+VARIABLES = {"channels": "VIDEO_CHANNELS", "limit": "VIDEO_LIMIT", "daily": "VIDEO_DAILY", "title_words": "VIDEO_TITLE_WORDS", "title_skip": "VIDEO_TITLE_SKIP",
+             "min_plays": "VIDEO_MIN_PLAYS", "min_ok": "VIDEO_MIN_OK",
              "github_repo": "GITHUB_REPO", "github_branch": "GITHUB_BRANCH", "github_upload": "GITHUB_UPLOAD"}
+
+
+LISTS = ("channels", "title_words", "title_skip")
 
 
 class Config(BaseModel):
     channels: list[str] | None = Field(None, max_length=100)
-    limit: int | None = Field(None, ge=1, le=100)
-    daily: bool | None = None
+    limit: int | None = Field(None, ge=1, le=100)      # games of channels the AI reads per day
+    daily: bool | None = None                          # work through the channels, and look for new videos every day
+    title_words: list[str] | None = Field(None, max_length=100)
+    title_skip: list[str] | None = Field(None, max_length=100)
     min_plays: int | None = Field(None, ge=1, le=500)
     min_ok: int | None = Field(None, ge=0, le=100)
     github_repo: str | None = Field(None, pattern=r"^[\w.-]+/[\w.-]+$")
@@ -391,7 +428,12 @@ class Upload(BaseModel):
 # ---------- 7. The queue
 
 class Videos:
-    """Statuses: waiting, working, verified, review (doubtful), skipped (not a game, or no transcript), failed, removed."""
+    """Every channel is listed from today back to its first video. Then the transcripts of its likely games are fetched from the oldest
+    to today, as fast as the free allowances last, and the AI reads them at its own pace. After that it is looked at once a day.
+
+    Statuses: aside (its title doesn't look like a game), listed (its transcript comes next), waiting (for the AI), working, verified,
+    review (doubtful), skipped (not a game, or no transcript), failed, removed.
+    """
 
     def __init__(self, db, folder, llm, hour=5):
         self.db, self.llm, self.hour = db, llm, hour
@@ -400,11 +442,15 @@ class Videos:
         for f in (self.matches, self.review, self.texts):
             f.mkdir(parents=True, exist_ok=True)
         self.stack = stack.read(SECRETS)
-        self.given, self.problems = stack.settings(VARIABLES, Config, lists=["channels"])
-        self.state = {"searching": False, "note": None, "blocked": None, "until": 0, "upload_error": None, "upload_after": 0}
+        self.given, self.problems = stack.settings(VARIABLES, Config, lists=LISTS)
+        self.state = {"blocked": None, "until": 0, "fetch_blocked": None, "fetch_until": 0, "upload_error": None, "upload_after": 0}
         self.resting = {}       # service -> (until, why)
-        self.wake, self.lock = threading.Event(), threading.Lock()
+        self.asked = set()      # channels the person wants to be listed or looked at now
+        self.wake = threading.Event()
         db.run("UPDATE videos SET status='waiting' WHERE status='working'")
+        for r in db.all("SELECT id FROM videos WHERE status='waiting'"):      # until 2026-12-24 a video waited before it had its transcript
+            if not (self.texts / f"{r['id']}.txt").exists(): db.run("UPDATE videos SET status='listed', by_hand=1 WHERE id=?", r["id"])
+        self.sort()
         llm.on_change.append(self.resume)
 
     # ----- settings
@@ -423,9 +469,10 @@ class Videos:
         given = body.model_dump(exclude_none=True)
         stack.forget(self.db, {k: given.pop(k) for k in SECRETS if k in given}, SECRETS)
         given = {k: v for k, v in given.items() if k not in self.given}
-        if "channels" in given:
-            given["channels"] = list(dict.fromkeys(c.strip() for c in given["channels"] if c.strip()))
+        for k in LISTS:
+            if k in given: given[k] = list(dict.fromkeys(x.strip() for x in given[k] if x.strip()))
         self.db.set_setting("videos", {**self.db.get_setting("videos", {}), **given})
+        self.sort()
         self.resume()
 
     # ----- transcript services
@@ -433,17 +480,25 @@ class Videos:
     def has_service(self):
         return any(self.secret(k + "_key") for k in SERVICES)
 
-    def ask(self, what, arg):
+    def usable(self, name):
+        return bool(self.secret(name + "_key")) and time.time() >= self.resting.get(name, (0,))[0]
+
+    def rest(self, name, why):
+        """Asked again after a while: allowances renew, and an answer that says there are none is free."""
+        log.warning("%s %s", SERVICES[name].label, why)
+        self.resting[name] = (time.time() + 6 * 3600, f"{SERVICES[name].label} {why}")
+
+    def ask(self, what, *args, names=tuple(SERVICES)):
         """The first answer from the services that have a key, can do this and aren't spent."""
-        for name, service in SERVICES.items():
-            key = self.secret(name + "_key")
-            if not key or not hasattr(service, what) or time.time() < self.resting.get(name, (0,))[0]: continue
+        for name in names:
+            if not hasattr(SERVICES[name], what) or not self.usable(name): continue
             try:
-                return getattr(service(key), what)(arg)
+                return getattr(SERVICES[name](self.secret(name + "_key")), what)(*args)
             except Spent as e:
-                log.warning("%s %s", service.label, e)
-                self.resting[name] = (time.time() + 6 * 3600, f"{service.label} {e}")
+                self.rest(name, e)
         if not self.has_service(): raise Blocked("Set the key of a transcript service in Portainer")
+        if what == "page" and not any(self.secret(n + "_key") for n in LISTERS):
+            raise Blocked("Listing a channel needs a key of " + ", ".join(SERVICES[n].label for n in LISTERS[:-1]) + f" or {SERVICES[LISTERS[-1]].label}")
         raise Blocked("No transcript service can be used now: " + ", ".join(self.spent()))
 
     def spent(self):
@@ -460,42 +515,120 @@ class Videos:
 
     def resume(self):
         self.resting.clear()
-        self.state.update(blocked=None, until=0, upload_error=None, upload_after=0)
+        self.state.update(blocked=None, until=0, fetch_blocked=None, fetch_until=0, upload_error=None, upload_after=0)
         self.wake.set()
 
-    def add(self, video, manual=False):
-        self.db.run("INSERT INTO videos(id,title,channel,published,description,url,manual,added,status) VALUES(?,?,?,?,?,?,?,?,'waiting')",
-                    video["id"], video["title"], video["channel"], video["published"], video["description"], video["url"], int(manual), time.time())
+    def add(self, video, status, **more):
+        row = {**{k: video.get(k) or "" for k in ("id", "title", "channel", "description")}, "published": (video.get("published") or "")[:10],
+               "url": video.get("url"), "seconds": video.get("seconds"), "manual": 0, "added": time.time(), "status": status, **more}
+        self.db.run(f"INSERT OR IGNORE INTO videos({','.join(row)}) VALUES({','.join('?' * len(row))})", *row.values())
+
+    # ----- the channels
+
+    def channel(self, name):
+        self.db.run("INSERT OR IGNORE INTO channels(name) VALUES(?)", name)
+        return self.db.one("SELECT * FROM channels WHERE name=?", name)
+
+    def sort(self):
+        """Puts the listed videos on the right side of the title rules, except the ones the person moved."""
+        c = self.config()
+        with self.db.together():
+            for v in self.db.all("SELECT id, title, seconds, status FROM videos WHERE status IN ('listed','aside') AND manual=0 AND by_hand=0"):
+                status = "listed" if promising(v, c) else "aside"
+                if status != v["status"]: self.db.run("UPDATE videos SET status=? WHERE id=?", status, v["id"])
+
+    def keep(self, channel, found, newer):
+        """Stores videos that come newest first: after the ones that are known, or before them."""
+        c = self.config()
+        ends = self.db.one("SELECT MIN(place) low, MAX(place) high FROM videos WHERE source=?", channel)
+        place = (ends["high"] or 0) + len(found) + 1 if newer else (ends["low"] or 0)
+        with self.db.together():
+            for v in found:
+                place -= 1
+                v = {**v, "title": v.get("title") or "", "seconds": v.get("seconds")}
+                self.add({**v, "url": watch(v["id"])}, "listed" if promising(v, c) else "aside", source=channel, place=place)
+
+    def known(self, channel, found):
+        return any(self.db.one("SELECT 1 FROM videos WHERE id=? AND source=?", v["id"], channel) for v in found)
+
+    def list_page(self, ch):
+        """One more page of a channel, going back in time. The mark of a page works only at the service that gave it."""
+        goes_on = ch["service"] and self.usable(ch["service"])
+        service = ch["service"] if goes_on else next((n for n in LISTERS if self.usable(n)), None)
+        token = ch["token"] if goes_on else None
+        answer = self.ask("page", ch["name"], token, names=[service] if service else [])
+        if answer is None:
+            if token: return self.db.run("UPDATE channels SET service=NULL, token=NULL WHERE name=?", ch["name"])      # the mark is too old: from the top
+            return self.done(ch["name"], "This channel was not found")
+        found, after = answer
+        if after == token: after = None
+        self.keep(ch["name"], found, newer=False)
+        self.db.run("UPDATE channels SET service=?, token=?, error=NULL WHERE name=?", service, after, ch["name"])
+        if not after:
+            self.db.run("UPDATE channels SET listed=1, service=NULL WHERE name=?", ch["name"])
+            self.done(ch["name"])
+
+    def look(self, channel):
+        """The videos since the last look, and nothing else."""
+        if self.usable("transcriptapi"):
+            try:
+                found = self.ask("latest", channel, names=["transcriptapi"])
+                if found and self.known(channel, found):
+                    self.keep(channel, [v for v in found if not self.known(channel, [v])], newer=True)
+                    return self.done(channel)
+            except Blocked: return      # due() says whether a look that costs a credit is worth it
+        new, token, service = [], None, next((n for n in LISTERS if self.usable(n)), None)
+        while True:
+            answer = self.ask("page", channel, token, names=[service] if service else [])
+            if answer is None: return self.done(channel, "This channel was not found")
+            found, after = answer
+            new += [v for v in found if not self.known(channel, [v])]
+            if self.known(channel, found) or not after or after == token: break
+            token = after
+        self.keep(channel, new, newer=True)
+        self.done(channel)
+
+    def done(self, channel, error=None):
+        self.asked.discard(channel)
+        self.db.run("UPDATE channels SET checked=?, error=? WHERE name=?", time.time(), error, channel)
+
+    def due(self, ch, c):
+        """Once a day after `hour`. A look that costs a credit waits until the channel's older games have their transcripts."""
+        if ch["name"] in self.asked: return True
+        now, last = time.localtime(), time.localtime(ch["checked"])
+        if not c["daily"] or last[:3] == now[:3] or ch["checked"] and now.tm_hour < self.hour: return False
+        return not ch["listed"] or self.usable("transcriptapi") or not self.db.one("SELECT 1 FROM videos WHERE source=? AND status='listed'", ch["name"])
+
+    def list_channels(self, c):
+        """One request for one channel. Returns whether there was something to do."""
+        for ch in map(self.channel, c["channels"]):
+            if not (self.due(ch, c) or c["daily"] and not ch["listed"] and not ch["error"]): continue
+            if ch["listed"]: self.look(ch["name"])
+            else: self.list_page(ch)
+            return True
+        return False
 
     def search(self):
-        """Queues the channels' newest videos that were never seen, up to the limit."""
-        if not self.lock.acquire(blocking=False): return
-        self.state.update(searching=True, note=None)
-        try:
-            c, new, missing = self.config(), 0, []
-            for channel in c["channels"]:
-                if new >= c["limit"]: break
-                found = self.ask("latest", channel)
-                if found is None:
-                    missing.append(channel)
-                    continue
-                for v in found:
-                    if new < c["limit"] and not self.db.one("SELECT 1 FROM videos WHERE id=?", v["id"]):
-                        if v.get("text"): (self.texts / f"{v['id']}.txt").write_text(v["text"], encoding="utf-8")
-                        self.add({"id": v["id"], "url": watch(v["id"]), **{k: v.get(k) or "" for k in ("title", "channel", "description")},
-                                  "published": (v.get("published") or "")[:10]})
-                        new += 1
-            self.state["note"] = (f"{new} new videos" if new != 1 else "1 new video") + (". Channels not found: " + ", ".join(missing) if missing else "")
-            self.wake.set()
-        except Problem as e:
-            self.state["note"] = str(e)
-        except Exception as e:
-            log.exception("search failed")
-            self.state["note"] = f"Search failed: {e}"
-        finally:
-            self.db.set_setting("videos_searched", time.time())
-            self.state["searching"] = False
-            self.lock.release()
+        """The person asks for it: lists every channel, or looks for new videos."""
+        self.asked = set(self.config()["channels"])
+        self.resume()
+
+    def next_listed(self, c):
+        """The next video to fetch: the person's own first, then the oldest of the channel that got the fewest so far."""
+        own = self.db.one("SELECT * FROM videos WHERE status='listed' AND (manual=1 OR by_hand=1) ORDER BY manual DESC, added LIMIT 1")
+        if own or not c["daily"]: return own
+        ready = [x["name"] for x in self.db.all("SELECT name FROM channels WHERE listed=1") if x["name"] in c["channels"]]
+        rows = [(self.db.one("SELECT COUNT(*) n FROM videos WHERE source=? AND status NOT IN ('listed','aside')", name)["n"], i,
+                 self.db.one("SELECT * FROM videos WHERE source=? AND status='listed' ORDER BY place LIMIT 1", name)) for i, name in enumerate(ready)]
+        return min((r for r in rows if r[2]), key=lambda r: r[:2], default=(0, 0, None))[2]
+
+    def pick(self, vid, wanted):
+        """The person moves a video of a channel to the games, or away from them."""
+        self.db.run("UPDATE videos SET status=?, by_hand=1 WHERE id=? AND status IN ('listed','aside')", "listed" if wanted else "aside", vid)
+        self.wake.set()
+
+    def titles(self, channel):
+        return self.db.all("SELECT id, title, seconds, status, url FROM videos WHERE source=? AND status!='removed' ORDER BY place", channel)
 
     def upload(self, body):
         if body.file:
@@ -511,39 +644,44 @@ class Videos:
         if text and len(text) < 500: raise dk.DeckError("That is too short to be the transcript of a game")
         if not text and not self.has_service(): raise dk.DeckError("Fetching a transcript needs a transcript service key. Set it in Portainer, or paste the transcript")
         vid = hit[1] if hit else "upload-" + hashlib.sha256(text.encode()).hexdigest()[:10]
-        old = self.db.one("SELECT status FROM videos WHERE id=?", vid)
-        if old and old["status"] in ("waiting", "working"): raise dk.DeckError("That game is already in the queue")
+        old = self.db.one("SELECT status, manual FROM videos WHERE id=?", vid)
+        if old and old["status"] in ("waiting", "working") or old and old["status"] == "listed" and old["manual"]: raise dk.DeckError("That game is already in the queue")
         if old: self.delete(vid, forget=True)
         if text: (self.texts / f"{vid}.txt").write_text(text, encoding="utf-8")
-        self.add({"id": vid, "title": body.title.strip() or Path(body.filename).stem, "channel": "", "published": "", "description": body.decks,
-                  "url": watch(vid) if hit else None}, manual=True)
+        self.add({"id": vid, "title": body.title.strip() or Path(body.filename).stem, "description": body.decks, "url": watch(vid) if hit else None},
+                 "listed" if hit else "waiting", manual=1)
         self.resume()
         return vid
 
     # ----- one video
 
-    def process(self, video):
-        """Returns (status, note)."""
-        local, c = self.texts / f"{video['id']}.txt", self.config()
+    def fetch(self, video):
+        """Gets what the AI needs, and never pays for the same thing twice. Returns (status, note)."""
+        local = self.texts / f"{video['id']}.txt"
         if not local.exists():
             got = self.ask("transcript", video["id"])
             if not got or not got.get("text"): return "skipped", "No transcript"
+            part = local.with_suffix(".part")
+            part.write_text(got["text"], encoding="utf-8")
+            part.replace(local)
             self.learn(video, got)
-            local.write_text(got["text"], encoding="utf-8")
-        text = local.read_text(encoding="utf-8")
-        if not video["manual"] and not looks_like_game(text):
-            local.unlink()
-            return "skipped", "Not a Commander game"
-        if video["url"] and not video["description"] and self.has_service():      # the decklists are linked there
+        if not video["manual"] and not looks_like_game(local.read_text(encoding="utf-8")): return "skipped", "Not a Commander game"
+        if not video["description"] and not video["detailed"]:      # the decklists are linked there
             try:
                 self.learn(video, self.ask("details", video["id"]))
+                self.db.run("UPDATE videos SET detailed=1 WHERE id=?", video["id"])
             except Blocked as e:
                 log.warning("no description for %s: %s", video["id"], e)
+        return "waiting", None
+
+    def process(self, video):
+        """Has the AI read it. Returns (status, note)."""
+        c = self.config()
+        text = (self.texts / f"{video['id']}.txt").read_text(encoding="utf-8")
         decks = linked_decks(video["description"])
         answer = self.llm.ask("videos", question(video, text, decks), SCHEMA)
         game = answer.data
         if not game["is_commander_game"]:
-            local.unlink()
             return "skipped", "Not a Commander game" + (f": {game['why']}" if game["why"] else "")
         check, by_seat = verify(game, decks, c["min_plays"], c["min_ok"] / 100)
         record = {"id": ("youtube-" if video["url"] else "") + video["id"], "tags": tags(video, game, by_seat), "check": check,
@@ -576,7 +714,8 @@ class Videos:
     def retry(self, vid):
         for folder in (self.matches, self.review):
             (folder / f"{vid}.json").unlink(missing_ok=True)
-        self.db.run("UPDATE videos SET status='waiting', note=NULL, uploaded=0 WHERE id=? AND status!='working'", vid)
+        status = "waiting" if (self.texts / f"{vid}.txt").exists() else "listed"
+        self.db.run("UPDATE videos SET status=?, note=NULL, uploaded=0, by_hand=1 WHERE id=? AND status!='working'", status, vid)
         self.resume()
 
     def delete(self, vid, forget=False):
@@ -633,18 +772,45 @@ class Videos:
                 self.wake.wait(30)
                 self.wake.clear()
 
-    def due(self):
-        """True once a day after `hour`, when the daily search is on."""
-        now = time.localtime()
-        last = time.localtime(self.db.get_setting("videos_searched", 0))
-        return self.config()["daily"] and now.tm_hour >= self.hour and last[:3] != now[:3]
-
     def step(self):
-        """Does one piece of work. Returns whether there may be more."""
-        if self.due(): self.search()
+        """Does one piece of each kind of work. Returns whether there may be more."""
         self.upload_finished()
+        c = self.config()
+        fetched = self.fetch_next(c)
+        return self.read_next(c) or fetched
+
+    def fetch_next(self, c):
+        if time.time() < self.state["fetch_until"]: return False
+        busy, stuck = False, None
+        try:
+            try: busy = self.list_channels(c)
+            except Blocked as e: stuck = e      # a transcript may still be possible
+            video = self.next_listed(c)
+            if video:
+                try: status, note = self.fetch(video)
+                except Blocked: raise
+                except Exception as e:
+                    log.exception("fetching %s failed", video["id"])
+                    status, note = "failed", f"Something went wrong: {e}"
+                self.db.run("UPDATE videos SET status=?, note=?, added=? WHERE id=? AND status='listed'", status, note, time.time(), video["id"])
+            if stuck and not video: raise stuck
+            if busy or video: self.state.update(fetch_blocked=None, fetch_until=0)
+            return bool(busy or video)
+        except Blocked as e:
+            self.state.update(fetch_blocked=str(e), fetch_until=time.time() + 3600)
+        except Exception as e:
+            log.exception("listing failed")
+            self.state.update(fetch_blocked=f"Listing the channels failed: {e}", fetch_until=time.time() + 3600)
+        return False
+
+    def read_today(self):
+        day, count = self.db.get_setting("videos_read", ["", 0])
+        return count if day == str(date.today()) else 0
+
+    def read_next(self, c):
         if self.state["blocked"] and time.time() < self.state["until"]: return False
-        video = self.db.one("SELECT * FROM videos WHERE status='waiting' ORDER BY manual DESC, added LIMIT 1")
+        more = self.read_today() < c["limit"]
+        video = self.db.one("SELECT * FROM videos WHERE status='waiting' AND (manual=1 OR by_hand=1 OR ?) ORDER BY manual DESC, by_hand DESC, added LIMIT 1", int(more))
         if not video: return False
         self.state.update(blocked=None, until=0)
         self.db.run("UPDATE videos SET status='working', note=NULL WHERE id=?", video["id"])
@@ -660,12 +826,28 @@ class Videos:
             log.exception("video %s failed", video["id"])
             status, note = "failed", f"Something went wrong: {e}"
         self.db.run("UPDATE videos SET status=?, note=? WHERE id=?", status, note, video["id"])
+        if not video["manual"] and not video["by_hand"]: self.db.set_setting("videos_read", [str(date.today()), self.read_today() + 1])
         return True
 
+    def progress(self, c):
+        """How far each channel is."""
+        out = []
+        for name in c["channels"]:
+            ch = self.db.one("SELECT * FROM channels WHERE name=?", name) or {"listed": 0, "error": None, "checked": 0}
+            n = {r["status"]: r["n"] for r in self.db.all("SELECT status, COUNT(*) n FROM videos WHERE source=? GROUP BY status", name)}
+            first = self.db.one("SELECT title FROM videos WHERE source=? AND status NOT IN ('aside','removed','skipped') ORDER BY place LIMIT 1", name)
+            out.append({"name": name, "listed": bool(ch["listed"]), "error": ch["error"], "checked": ch["checked"] or None, "busy": name in self.asked,
+                        "videos": sum(n.values()), "to_fetch": n.get("listed", 0), "to_read": n.get("waiting", 0) + n.get("working", 0),
+                        "games": n.get("verified", 0) + n.get("review", 0), "first": first and first["title"]})
+        return out
+
     def view(self):
-        return {**{k: self.state[k] for k in ("searching", "note", "blocked", "upload_error")}, "spent": self.spent(),
+        c = self.config()
+        return {**{k: self.state[k] for k in ("blocked", "fetch_blocked", "upload_error")}, "searching": bool(self.asked), "spent": self.spent(),
+                "daily": c["daily"], "limit": c["limit"], "read_today": self.read_today(), "channels": self.progress(c),
                 "videos": [{**v, "manual": bool(v["manual"]), "uploaded": bool(v["uploaded"])} for v in self.db.all(
-                    "SELECT id,title,channel,published,url,manual,added,status,note,uploaded FROM videos WHERE status!='removed' ORDER BY added DESC, rowid DESC LIMIT 300")]}
+                    "SELECT id,title,channel,published,url,manual,added,status,note,uploaded FROM videos WHERE status NOT IN ('removed','aside')"
+                    " AND (status!='listed' OR manual=1 OR by_hand=1) ORDER BY added DESC, rowid DESC LIMIT 300")]}
 
 
 def routes(videos):
@@ -692,9 +874,12 @@ def routes(videos):
     @router.post("/search", status_code=202)
     def search():
         if not videos.has_service(): raise dk.DeckError("Set the key of a transcript service in Portainer first")
-        videos.state.update(searching=True)
-        threading.Thread(target=videos.search, daemon=True).start()
+        videos.search()
         return {"ok": True}
+
+    @router.get("/titles")
+    def titles(channel: str):
+        return videos.titles(channel)
 
     @router.post("", status_code=201)
     def upload(body: Upload):
@@ -703,8 +888,9 @@ def routes(videos):
     @router.post("/{vid}/{action}")
     def act(vid: str, action: str):
         need(vid)
-        if action not in ("accept", "retry"): raise HTTPException(404, "Not found")
-        getattr(videos, action)(vid)
+        if action in ("pick", "leave"): videos.pick(vid, action == "pick")
+        elif action in ("accept", "retry"): getattr(videos, action)(vid)
+        else: raise HTTPException(404, "Not found")
         return {"ok": True}
 
     @router.delete("/{vid}")

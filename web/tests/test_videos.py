@@ -85,6 +85,7 @@ GAME_TALK = "I untap, play a land and attack you with the creature. " * 400
 @pytest.fixture
 def vids(web, monkeypatch):
     main.db.run("DELETE FROM videos")
+    main.db.run("DELETE FROM channels")
     main.db.run("DELETE FROM settings WHERE key LIKE 'secret:%' OR key LIKE 'llm%' OR key LIKE 'videos%'")
     for f in [*main.videos.matches.iterdir(), *main.videos.review.iterdir(), *main.videos.texts.iterdir()]: f.unlink()
     monkeypatch.setattr(main.videos, "step", lambda: False)      # the tests drive the queue themselves
@@ -131,7 +132,7 @@ def test_other_videos_are_left_out(web, vids, monkeypatch):
     upload(web)
     step(vids)
     assert only(web)["status"] == "skipped" and "deck tech" in only(web)["note"]
-    assert not list(vids.texts.iterdir()) and not list(vids.matches.iterdir())
+    assert list(vids.texts.iterdir()) and not list(vids.matches.iterdir())      # kept, so it is never paid for again
 
 
 def test_doubtful_games_wait_for_the_person(web, vids, monkeypatch):
@@ -169,16 +170,22 @@ class Reply:
     def json(self): return self.data
 
 
-IDS = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]
+IDS = ["ccccccccccc", "bbbbbbbbbbb", "aaaaaaaaaaa"]      # newest first, like the services
 
 
-def service(url, spent=()):
+def item(i, title="Commander game", **kw): return {"title": title, "author": "C", "description": "d", "channel": {"title": "C"}, "lengthText": "1:02:03", **kw, "videoId": i, "id": i}
+
+
+def service(url, params, pages, spent=()):
     """Answers like the four transcript services do, as their documentation shows."""
     if any(host in url for host in spent): return Reply(402)
-    if "api.apify.com" in url: return Reply(201, [{"video_id": i, "title": "T", "channel": "C", "text": GAME_TALK} for i in IDS])
-    if url.endswith("/channel/latest"): return Reply(200, {"results": [{"videoId": i, "title": "T", "author": "C", "description": "d"} for i in IDS]})
-    if url.endswith("/channel/videos"): return Reply(200, {"videoIds": IDS})
-    if url.endswith("/channel-videos"): return Reply(200, {"videos": [{"id": i, "title": "T", "channel": {"title": "C"}} for i in IDS]})
+    page = int(params.get("continuation") or params.get("continuationToken") or 0)
+    more = {"continuation_token": str(page + 1), "continuationToken": str(page + 1), "has_more": True} if page + 1 < len(pages) else {}
+    if "api.apify.com" in url: return Reply(201, [{"video_id": IDS[0], "title": "T", "channel": "C", "text": GAME_TALK, "description": "d"}])
+    if url.endswith("/channel/latest"): return Reply(200, {"results": pages[0][:15]})
+    if url.endswith("youtube/channel/videos") and "supadata" in url: return Reply(200, {"videoIds": [x["id"] for p in pages for x in p]})
+    if url.endswith("/channel/videos"): return Reply(200, {"results": pages[page], **more})
+    if url.endswith("/channel-videos"): return Reply(200, {"videos": pages[page], **more})
     if url.endswith("/metadata"): return Reply(200, {"title": "T", "description": "d", "createdAt": "2026-12-01T00:00:00Z", "author": {"displayName": "C"}})
     if url.endswith("/youtube/video"): return Reply(200, {"title": "T", "description": "d", "publishDate": "2026-12-01T00:00:00Z", "channel": {"title": "C"}})
     if url.endswith("/job1"): return Reply(200, {"status": "completed", "content": GAME_TALK})
@@ -189,48 +196,126 @@ def service(url, spent=()):
 
 @pytest.fixture
 def services(monkeypatch):
-    calls, spent = [], []
+    calls, spent, pages = [], [], [[item(i) for i in IDS]]
 
-    def call(url, **_):
-        calls.append(url)
-        return service(url, spent)
+    def call(url, params=None, **_):
+        calls.append((url, params or {}))
+        return service(url, params or {}, pages, spent)
     monkeypatch.setattr(v.httpx, "get", call)
     monkeypatch.setattr(v.httpx, "post", call)
     monkeypatch.setattr(v.time, "sleep", lambda s: None)
-    return calls, spent
+    return calls, spent, pages
 
 
-@pytest.mark.parametrize("name", v.SERVICES)
-def test_search_fetches_new_videos_once(web, vids, monkeypatch, services, name):
+def transcripts(calls):
+    return [p.get("video_url") or p.get("url", "")[-11:] for u, p in calls if u.endswith("/transcript")]
+
+
+def channel(web): return web.get("/api/videos").json()["channels"][0]
+
+
+@pytest.mark.parametrize("name", v.LISTERS)
+def test_a_channel_is_read_from_its_first_game_to_today(web, vids, monkeypatch, services, name):
+    calls, _, pages = services
     answer(monkeypatch, game())
     assert "key" in web.post("/api/videos/search").json()["detail"]
     vids.stack[name + "_key"] = "k"
-    web.put("/api/videos/config", json={"limit": 2})
-    vids.search()
-    assert len(web.get("/api/videos").json()["videos"]) == 2
-    vids.search()
-    assert len(web.get("/api/videos").json()["videos"]) == 3
+    web.put("/api/videos/config", json={"channels": ["@c"], "limit": 2})
+    pages.append([item("ddddddddddd", "Top 10 Commander cards"), item("eeeeeeeeeee", "Commander short", lengthText="9:59"), item("fffffffffff")])
+    assert not step(vids) and not calls                                  # off: nothing is spent
+    web.post("/api/videos/search")
     while step(vids): pass
-    assert {x["status"] for x in web.get("/api/videos").json()["videos"]} == {"verified"} and only(web)["channel"] == "C"
-    assert {x["description"] for x in main.db.all("SELECT description FROM videos")} == {"" if name == "apify" else "d"}
-    web.delete("/api/videos/aaaaaaaaaaa")
-    vids.search()
-    assert len(web.get("/api/videos").json()["videos"]) == 2
+    ch = channel(web)
+    titled = name != "supadata"
+    assert ch["listed"] and ch["videos"] == 6 and ch["to_fetch"] == (4 if titled else 6) and not transcripts(calls) and not web.get("/api/videos").json()["searching"]
+    assert [x["id"] for x in web.get("/api/videos/titles?channel=@c").json()] == ["fffffffffff", "eeeeeeeeeee", "ddddddddddd", *reversed(IDS)]
+    web.put("/api/videos/config", json={"daily": True})
+    while step(vids): pass
+    got = transcripts(calls)
+    assert got == ["fffffffffff", *([] if titled else ["eeeeeeeeeee", "ddddddddddd"]), *reversed(IDS)]      # oldest first, and all of them
+    ch = channel(web)
+    assert ch["to_fetch"] == 0 and ch["games"] == 2 and ch["to_read"] == len(got) - 2      # the AI keeps to its limit
+    web.put("/api/videos/config", json={"limit": 9})
+    while step(vids): pass
+    assert channel(web)["games"] == len(got)
+
+    pages[0].insert(0, item("ggggggggggg"))                               # a new video, the next day
+    n = len(calls)
+    assert not step(vids) and len(calls) == n
+    monkeypatch.setattr(vids, "hour", 0)
+    main.db.run("UPDATE channels SET checked=1000")
+    while step(vids): pass
+    assert transcripts(calls) == [*got, "ggggggggggg"] and channel(web)["to_fetch"] == 0
+    assert main.db.one("SELECT id FROM videos ORDER BY place DESC LIMIT 1")["id"] == "ggggggggggg"
+    assert len({u for u, _ in calls[n:] if u.endswith("/channel/latest")}) == (name == "transcriptapi")      # the free look
+
+
+def test_listing_goes_on_after_a_pause(web, vids, monkeypatch, services):
+    calls, spent, pages = services
+    pages.append([item("fffffffffff")])
+    pages.append([item("hhhhhhhhhhh")])
+    vids.stack["transcriptapi_key"] = "k"
+    web.put("/api/videos/config", json={"channels": ["@c"], "daily": True})
+    assert step(vids) and channel(web)["videos"] == 3 and not transcripts(calls)      # not before the first game is known
+    spent.append("transcriptapi.com")
+    assert not step(vids) and "no free credits" in web.get("/api/videos").json()["fetch_blocked"]
+    n = len(calls)
+    assert not step(vids) and len(calls) == n
+    spent.clear()
+    vids.resting.clear()                                                  # hours later
+    vids.state["fetch_until"] = 0
+    calls.clear()
+    monkeypatch.setattr(main.llm, "ask", lambda *_: (_ for _ in ()).throw(llm.Blocked("no plan")))
+    while step(vids): pass
+    assert [p.get("continuation") for u, p in calls if u.endswith("/channel/videos")] == ["1", "2"]
+    assert transcripts(calls) == ["hhhhhhhhhhh", "fffffffffff", *reversed(IDS)]      # fetched although the AI cannot read them
+    assert web.get("/api/videos").json()["blocked"] == "no plan" and web.get("/api/videos").json()["fetch_blocked"] is None
+    vids.resume()
+    calls.clear()
+    step(vids)
+    assert not transcripts(calls)                                         # paid for once
+
+
+def test_titles_can_be_sorted_by_hand(web, vids, services):
+    calls, _, pages = services
+    pages[0] = [item("aaaaaaaaaaa", "Commander game"), item("bbbbbbbbbbb", "My life story")]
+    vids.stack["scrapecreators_key"] = "k"
+    web.put("/api/videos/config", json={"channels": ["@c"]})
+    web.post("/api/videos/search")
+    while step(vids): pass
+    def status(): return {x["id"][0]: x["status"] for x in web.get("/api/videos/titles?channel=@c").json()}
+    assert status() == {"a": "listed", "b": "aside"}
+    web.post("/api/videos/aaaaaaaaaaa/leave")
+    web.put("/api/videos/config", json={"title_words": ["commander", "story"]})
+    assert status() == {"a": "aside", "b": "listed"}                      # the words again, except for what was moved
+    assert web.post("/api/videos/aaaaaaaaaaa/pick").status_code == 200 and web.post("/api/videos/aaaaaaaaaaa/x").status_code == 404
+    step(vids)
+    assert transcripts(calls) == ["aaaaaaaaaaa"]                          # picked by hand: fetched although the channels are off
+
+
+def test_apify_cannot_list_but_still_fetches(web, vids, monkeypatch, services):
+    answer(monkeypatch, game())
+    vids.stack["apify_key"] = "k"
+    web.put("/api/videos/config", json={"channels": ["@c"], "daily": True})
+    upload(web, text="", link="https://youtu.be/ccccccccccc")
+    step(vids)
+    assert only(web)["status"] == "verified" and main.db.one("SELECT description FROM videos")["description"] == "d"
+    assert not step(vids) and "Listing a channel needs a key of TranscriptAPI" in web.get("/api/videos").json()["fetch_blocked"]
 
 
 def test_the_next_service_takes_over(web, vids, monkeypatch, services):
-    calls, spent = services
+    calls, spent, _ = services
     answer(monkeypatch, game())
     vids.stack.update(transcriptapi_key="k", scrapecreators_key="k")
     spent.append("transcriptapi.com")
     upload(web, text="")
     assert step(vids) and only(web)["status"] == "verified"
     assert web.get("/api/videos").json()["spent"] == ["TranscriptAPI has no free credits left"]
-    assert sum("transcriptapi.com" in u for u in calls) == 1      # not asked again
+    assert sum("transcriptapi.com" in u for u, _ in calls) == 1      # not asked again
     spent.append("scrapecreators.com")
     upload(web, text="", link="https://youtu.be/bbbbbbbbbbb")      # clears the pause: the person may have changed something
-    assert not step(vids) and only(web)["status"] == "waiting"
-    assert "ScrapeCreators has no free credits left" in web.get("/api/videos").json()["blocked"]
+    assert not step(vids) and only(web)["status"] == "listed"
+    assert "ScrapeCreators has no free credits left" in web.get("/api/videos").json()["fetch_blocked"]
 
 
 def test_finished_games_go_to_github_once(web, vids, monkeypatch):

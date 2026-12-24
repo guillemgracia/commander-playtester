@@ -33,7 +33,7 @@ After a change, choose **Update the stack** in Portainer.
 | `ARCHIDEKT_USERS` | empty | More Archidekt users, separated by commas. Choose their decks in the app |
 | `SYNC_HOUR` | `4` | Hour of the daily reading of decks and collections |
 | `GAME_TIMEOUT_S` | `900` | Seconds after which a playtest game is stopped |
-| `VIDEO_CHANNELS`, `VIDEO_LIMIT`, `VIDEO_DAILY`, `VIDEO_MIN_PLAYS`, `VIDEO_MIN_OK` | empty | The YouTube and check settings. Separate channels with commas; `VIDEO_DAILY` is `true` or `false` |
+| `VIDEO_CHANNELS`, `VIDEO_DAILY`, `VIDEO_LIMIT`, `VIDEO_TITLE_WORDS`, `VIDEO_TITLE_SKIP`, `VIDEO_MIN_PLAYS`, `VIDEO_MIN_OK` | empty | The YouTube and check settings. Separate channels and words with commas; `VIDEO_DAILY` is `true` or `false` |
 | `LLM_VENDOR`, `LLM_MODEL` | empty | The AI that reads transcripts: `claude`, `openai`, `gemini`, `openrouter`, `deepseek`, `mistral` or `custom`, and its model |
 | `CUSTOM_LLM_URL` | empty | Address of your own AI service |
 | `GITHUB_UPLOAD`, `GITHUB_REPO`, `GITHUB_BRANCH` | empty | Where finished video games go |
@@ -68,6 +68,15 @@ The token gives access to your plan: keep it in Portainer only. Your plan is for
 2. An AI model that reads the transcripts, chosen under **AI models**: Claude with the token of the deck chat, OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, or any OpenAI-compatible service, such as Ollama on the same PC. The transcript is sent to the vendor you choose. With your Claude plan, reading one game uses far more than a chat question.
    - For Ollama, set `OLLAMA_CONTEXT_LENGTH` to at least 65536 and, on Linux, `OLLAMA_HOST=0.0.0.0`, then use the address `http://host.docker.internal:11434/v1`.
 3. For the upload, a GitHub [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only, with **Contents** set to read and write.
+
+With **Work through these channels** on, the app does this for every channel:
+
+1. Lists its videos from today back to the first one. TranscriptAPI and ScrapeCreators give titles, Supadata doesn't, and Apify can't list. So set a key of one of the first two: without titles, a credit goes to every video.
+2. Picks the likely games by title and length. **Check the titles** shows both lists, and you can move videos between them. Before you turn it on, **List the channels** does only these two steps.
+3. Fetches the transcripts from the oldest game to today. When all allowances are used up it pauses, tries again every few hours, and goes on where it was. Every transcript is kept in the `data` volume, so none is paid for twice.
+4. Looks for new videos once a day. If that costs a credit, it waits until the older games of that channel are fetched.
+
+The AI reads the transcripts at its own pace, up to the number of games per day you set.
 
 You can also upload a transcript yourself, without any transcript service. The app never shows a key. Anyone who can open the app can use them, so set `APP_PASSWORD` if others share your network. What the games contain is in [dataset/README.md](dataset/README.md#games-from-youtube).
 

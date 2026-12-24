@@ -63,7 +63,7 @@ What to know before training on mage-bench:
 The app makes these (`web/app/videos.py`) and uploads them to `games/youtube/`, one JSON file per game. Everything is set in the app under **Settings**. For each video it:
 
 1. Gets the transcript from a transcript service, or takes the one you upload.
-2. Deletes it if the video isn't a Commander game.
+2. Leaves it out if the video isn't a Commander game.
 3. Has the AI model chosen in the settings reduce it to the plays, in its own words, using the Archidekt lists linked in the video's description.
 4. Checks every play against the decklists, the turn order and the eliminations. Without a decklist it checks that the card exists and fits the commander's colors.
 5. Adds tags: the decks with their commander, list and bracket, and the source. If the creator set no bracket on Archidekt, it is the lowest one that the deck's Game Changers allow, marked `estimated minimum`.

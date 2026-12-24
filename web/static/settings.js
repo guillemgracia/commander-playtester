@@ -1,6 +1,6 @@
 'use strict';
 // The settings page (#/settings), its list of video games, and showUpload(), which other pages may call.
-const VIDEO = {waiting: 'Waiting', working: 'Reading', verified: 'Ready', review: 'Needs your look', skipped: 'Left out', failed: 'Failed'};
+const VIDEO = {aside: 'Left out', listed: 'Fetching next', waiting: 'Waiting for the AI', working: 'Reading', verified: 'Ready', review: 'Needs your look', skipped: 'Left out', failed: 'Failed'};
 let videosDrawn = '';
 
 // Keys are set in Portainer. The page says which are there, and removes the ones that were typed into the app before that.
@@ -60,7 +60,8 @@ async function drawSettings() {
   if (page !== PAGES['#/settings']) return;
   const said = (name, hint) => (c.stack[name] || hint) && h('small', {}, c.stack[name] ? fromStack(c.stack[name]) : hint);
   const input = (name, label, props = {}, hint) => h('label', {class: name === 'github_repo' && 'wide'}, label, h('input', {id: 'set-' + name, name, value: c[name], disabled: !!c.stack[name], ...props}), said(name, hint));
-  const check = (name, label) => h('label', {class: 'check wide'}, h('input', {id: 'set-' + name, name, type: 'checkbox', checked: c[name], disabled: !!c.stack[name]}), h('span', {}, label, said(name)));
+  const words = (name, label, hint) => h('label', {class: 'wide'}, label, h('textarea', {id: 'set-' + name, name, rows: 2, disabled: !!c.stack[name]}, c[name].join(', ')), said(name, hint));
+  const check = (name, label, hint) => h('label', {class: 'check wide'}, h('input', {id: 'set-' + name, name, type: 'checkbox', checked: c[name], disabled: !!c.stack[name]}), h('span', {}, label, said(name, hint)));
   const note = h('p', {class: 'small', role: 'status'}), go = h('button', {}, 'Save settings');
   const pickers = Object.fromEntries(ai.tasks.map(t => [t.id, aiPicker(ai, t)]));
   const address = h('input', {id: 'set-custom_url', value: ai.custom_url, placeholder: 'http://host.docker.internal:11434/v1', autocomplete: 'off', autocapitalize: 'off', disabled: !!ai.custom_url_stack});
@@ -69,7 +70,7 @@ async function drawSettings() {
     const body = {};
     for (const f of form.elements) {
       if (!f.name || f.disabled) continue;
-      body[f.name] = f.type === 'checkbox' ? f.checked : f.type === 'number' ? +f.value : f.name === 'channels' ? f.value.split('\n') : f.value.trim();
+      body[f.name] = f.type === 'checkbox' ? f.checked : f.type === 'number' ? +f.value : f.tagName === 'TEXTAREA' ? f.value.split(f.name === 'channels' ? '\n' : /[,\n]/) : f.value.trim();
     }
     try {
       const tasks = Object.fromEntries(Object.entries(pickers).filter(([, p]) => !p.fixed).map(([k, p]) => [k, p.read()]).filter(([, t]) => t !== undefined));
@@ -84,8 +85,10 @@ async function drawSettings() {
   }},
     h('section', {}, h('h3', {}, 'YouTube games'), h('div', {class: 'form'},
       h('label', {class: 'wide'}, 'Channels, one per line', h('textarea', {id: 'set-channels', name: 'channels', rows: 5, placeholder: '@handle', disabled: !!c.stack.channels}, c.channels.join('\n')), said('channels', 'An @handle, a channel link or a channel id.')),
-      input('limit', 'New videos per search', {type: 'number', min: 1, max: 100, required: true}, 'Each one uses transcript credits and the AI below.'),
-      check('daily', 'Search for new videos every day'))),
+      check('daily', 'Work through these channels', 'Lists each channel back to its first video, fetches the transcripts of its likely games from the oldest to today, and then looks for new videos every day. It pauses when the free transcripts run out and goes on when they renew.'),
+      input('limit', 'Games the AI reads per day', {type: 'number', min: 1, max: 100, required: true}, 'Transcripts are fetched faster than that and wait. Your own transcripts don\'t count.'),
+      words('title_words', 'Words that mark a game', 'A title needs one of them, separated by commas. Videos under 20 minutes are left out.'),
+      words('title_skip', 'Words that rule one out', 'Each video left out saves a transcript.'))),
     h('section', {}, h('h3', {}, 'Transcript services'), h('div', {class: 'form'},
       h('p', {class: 'small wide'}, 'One key is enough, set in Portainer under the name shown here. With more, the app uses them from top to bottom and moves on when one has no free transcripts left. Don\'t add a payment method to these accounts, so they can\'t charge you.'),
       ...c.services.map(s => keyRow(c, s.key, s.label + ' key', ['Free: ' + s.free + '. ', link(s.site, 'Get a key')])))),
@@ -114,23 +117,57 @@ async function drawSettings() {
   await Promise.all([drawUsers(true), drawVideos()]);
 }
 
+// What the app did with each channel, and what comes next.
+function channelRow(x, v) {
+  const state = x.error ? x.error : !x.videos ? (x.busy || v.daily ? 'Not listed yet' : 'Not started') : !x.listed ? `Listing its videos, ${x.videos.toLocaleString()} so far` : null;
+  return h('li', {}, h('strong', {}, x.name), h('span', {class: 'state ' + (x.error ? 'failed' : 'waiting')}, x.listed ? many(x.games, 'game') + ' ready' : ''),
+    h('span', {class: x.error ? 'small bad' : 'small dim'}, state || [`${many(x.videos, 'video')}`, `${x.to_fetch.toLocaleString()} likely games to fetch`, `${x.to_read.toLocaleString()} for the AI to read`, x.checked && 'looked at ' + when(x.checked)].filter(Boolean).join(' · ')),
+    x.listed && x.first && h('span', {class: 'small dim wide'}, 'Starts with: ' + x.first),
+    x.videos > 0 && h('div', {class: 'row'}, h('button', {class: 'link', onclick: () => showTitles(x.name)}, 'Check the titles')));
+}
+
+async function showTitles(channel) {
+  const path = '/videos/titles?channel=' + encodeURIComponent(channel);
+  let rows;
+  try { rows = await api(path); } catch (e) { return dialog('', h('h3', {}, e.message), cancel('Close')); }
+  const lists = [['Likely games, oldest first', rows.filter(r => r.status !== 'aside')], ['Left out', rows.filter(r => r.status === 'aside')]];
+  const box = h('div', {}), PAGE = 100;
+  const draw = (at, shown) => {
+    const [, list] = lists[at];
+    box.replaceChildren(h('div', {class: 'row', role: 'group'}, ...lists.map(([name, l], i) => h('button', {class: 'link', 'aria-pressed': String(i === at), onclick: () => draw(i, PAGE)}, `${name} (${l.length.toLocaleString()})`))),
+      h('ul', {class: 'videos titles'}, ...list.slice(0, shown).map(r => {
+        const move = ['listed', 'aside'].includes(r.status) && h('button', {class: 'link small', onclick: async () => {
+          const wanted = r.status === 'aside';
+          move.disabled = true;
+          try { await api(`/videos/${r.id}/${wanted ? 'pick' : 'leave'}`, 'POST'); r.status = wanted ? 'listed' : 'aside'; move.textContent = wanted ? 'Leave out' : 'Read it'; } catch (e) { move.textContent = e.message; }
+          move.disabled = false;
+        }}, r.status === 'aside' ? 'Read it' : 'Leave out');
+        return h('li', {}, link(r.url, r.title || r.id), move || h('span', {class: 'state ' + r.status}, VIDEO[r.status]));
+      })), list.length > shown && h('button', {class: 'quiet', onclick: () => draw(at, shown + PAGE)}, 'Show more'));
+  };
+  draw(0, PAGE);
+  dialog('', h('h3', {}, 'Videos of ' + channel), h('p', {class: 'small dim'}, 'Chosen by the words in Settings and by length. Videos you move here stay where you put them.'), box, h('div', {class: 'row keep'}, cancel('Close')));
+}
+
 async function drawVideos() {
   const v = await api('/videos'), box = $('#videos'), now = JSON.stringify(v);
   if (!box || now === videosDrawn) return;
   videosDrawn = now;
-  const busy = v.videos.filter(x => ['waiting', 'working'].includes(x.status)).length;
   const go = (x, action) => () => act(async () => { await api(`/videos/${x.id}/${action}`, 'POST'); });
   const row = x => h('li', {}, h('strong', {}, x.title || x.id), h('span', {class: 'state ' + x.status}, VIDEO[x.status]),
     h('span', {class: 'small dim'}, [x.channel, x.published, x.note, x.uploaded && 'On GitHub'].filter(Boolean).join(' · ')),
     x.status !== 'working' && h('div', {class: 'row'}, x.url && link(x.url, 'Video'),
       x.status === 'review' && h('button', {class: 'link', onclick: go(x, 'accept')}, 'Use it anyway'),
-      x.status !== 'waiting' && h('button', {class: 'link', onclick: x.status === 'verified' ? () => ask('Read this game again? The current result is replaced.', 'Read again', () => api(`/videos/${x.id}/retry`, 'POST')) : go(x, 'retry')}, 'Read again'),
+      !['waiting', 'listed'].includes(x.status) && h('button', {class: 'link', onclick: x.status === 'verified' ? () => ask('Read this game again? The current result is replaced.', 'Read again', () => api(`/videos/${x.id}/retry`, 'POST')) : go(x, 'retry')}, 'Read again'),
       h('button', {class: 'link', onclick: () => ask(`Remove ${x.title || x.id} from this app?`, 'Remove', () => api('/videos/' + x.id, 'DELETE'))}, 'Remove')));
   box.replaceChildren(...[h('h3', {}, 'Video games'),
-    h('div', {class: 'row'}, h('button', {disabled: v.searching, onclick: () => act(() => api('/videos/search', 'POST'))}, v.searching ? 'Searching' : 'Search for new videos'),
-      h('button', {class: 'quiet', onclick: showUpload}, 'Add a transcript')),
-    v.blocked && h('p', {class: 'bad'}, v.blocked + (busy ? `. ${many(busy, 'video')} waiting.` : '')), v.upload_error && h('p', {class: 'bad'}, 'Upload to GitHub: ' + v.upload_error),
-    !v.blocked && v.spent.length > 0 && h('p', {class: 'small dim'}, `Skipped for now: ${v.spent.join(', ')}.`), v.note && h('p', {class: 'small dim'}, v.note),
+    h('div', {class: 'row'}, h('button', {class: 'quiet', onclick: showUpload}, 'Add a transcript'),
+      v.channels.length > 0 && h('button', {class: 'quiet', disabled: v.searching, onclick: () => act(() => api('/videos/search', 'POST'))}, v.searching ? 'Listing the channels' : v.channels.every(x => x.listed) ? 'Look for new videos' : 'List the channels')),
+    v.fetch_blocked && h('p', {class: 'bad'}, 'Transcripts are paused: ' + v.fetch_blocked + '. The app tries again by itself.'),
+    v.blocked && h('p', {class: 'bad'}, 'Reading is paused: ' + v.blocked + '.'), v.upload_error && h('p', {class: 'bad'}, 'Upload to GitHub: ' + v.upload_error),
+    !v.fetch_blocked && v.spent.length > 0 && h('p', {class: 'small dim'}, `Skipped for now: ${v.spent.join(', ')}.`),
+    h('p', {class: 'small dim'}, v.daily ? `The channels are worked through by themselves. The AI has read ${v.read_today} of ${v.limit} today.` : 'The channels are off: turn on "Work through these channels" below to fetch their transcripts.'),
+    v.channels.length > 0 && h('ul', {class: 'videos'}, ...v.channels.map(x => channelRow(x, v))),
     v.videos.length ? h('ul', {class: 'videos'}, ...v.videos.map(row)) : h('p', {class: 'dim'}, 'Games from your channels and transcripts appear here.')].filter(Boolean));
 }
 

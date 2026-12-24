@@ -19,8 +19,10 @@ services:
 
       # Settings of the app. Empty: the app's own Settings page decides. Set: this wins, and the page only shows it.
       VIDEO_CHANNELS: ${VIDEO_CHANNELS:-}        # YouTube channels, separated by commas: @TolarianCommunityCollege, @another
-      VIDEO_LIMIT: ${VIDEO_LIMIT:-}              # new videos per search, 1 to 100
-      VIDEO_DAILY: ${VIDEO_DAILY:-}              # true: search every day
+      VIDEO_DAILY: ${VIDEO_DAILY:-}              # true: work through the channels, then look for new videos every day
+      VIDEO_LIMIT: ${VIDEO_LIMIT:-}              # games of the channels that the AI reads per day, 1 to 100
+      VIDEO_TITLE_WORDS: ${VIDEO_TITLE_WORDS:-}  # a title needs one of these to count as a game, separated by commas
+      VIDEO_TITLE_SKIP: ${VIDEO_TITLE_SKIP:-}    # and none of these
       VIDEO_MIN_PLAYS: ${VIDEO_MIN_PLAYS:-}      # fewest plays in a game
       VIDEO_MIN_OK: ${VIDEO_MIN_OK:-}            # plays that must pass the checks, in %
       LLM_VENDOR: ${LLM_VENDOR:-}                # reads the transcripts: claude, openai, gemini, openrouter, deepseek, mistral or custom

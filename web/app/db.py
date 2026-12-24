@@ -102,9 +102,22 @@ CREATE TABLE IF NOT EXISTS videos(       -- transcripts of recorded games, see v
   url TEXT,
   manual INTEGER NOT NULL,         -- added by the person
   added REAL NOT NULL,
-  status TEXT NOT NULL,            -- waiting | working | verified | review | skipped | failed
+  status TEXT NOT NULL,            -- aside | listed | waiting | working | verified | review | skipped | failed | removed
   note TEXT,
-  uploaded INTEGER NOT NULL DEFAULT 0
+  uploaded INTEGER NOT NULL DEFAULT 0,
+  source TEXT,                     -- the channel in the settings that lists it
+  place INTEGER,                   -- order within that channel, higher is newer
+  seconds INTEGER,
+  by_hand INTEGER NOT NULL DEFAULT 0,    -- the person chose or left out this video of a channel
+  detailed INTEGER NOT NULL DEFAULT 0    -- its description was asked for, which costs a credit
+);
+CREATE TABLE IF NOT EXISTS channels(     -- how far each YouTube channel is listed
+  name TEXT PRIMARY KEY,           -- as written in the settings
+  listed INTEGER NOT NULL DEFAULT 0,     -- 1: back to its first video
+  service TEXT,                    -- while it is being listed: who does it, and that service's mark for the next page
+  token TEXT,
+  checked REAL NOT NULL DEFAULT 0, -- last look for new videos
+  error TEXT
 );
 CREATE TABLE IF NOT EXISTS judgements(   -- the score of a match against the rules, see judge.py
   match_id TEXT PRIMARY KEY,
@@ -136,6 +149,10 @@ class DB:
             self.con.execute("ALTER TABLE decks ADD COLUMN theorycrafted INTEGER NOT NULL DEFAULT 0")
         if "my_bracket" not in columns:
             self.con.execute("ALTER TABLE decks ADD COLUMN my_bracket INTEGER")
+        columns = [r["name"] for r in self.con.execute("PRAGMA table_info(videos)")]
+        for name, kind in {"source": "TEXT", "place": "INTEGER", "seconds": "INTEGER", "by_hand": "INTEGER NOT NULL DEFAULT 0",
+                           "detailed": "INTEGER NOT NULL DEFAULT 0"}.items():
+            if name not in columns: self.con.execute(f"ALTER TABLE videos ADD COLUMN {name} {kind}")
         if self.one("SELECT 1 FROM sqlite_master WHERE name='collection_before'"):
             if self.get_setting("username"):
                 self.run("INSERT OR IGNORE INTO owned SELECT name, ?, qty FROM collection_before", self.get_setting("username"))

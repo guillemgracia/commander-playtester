@@ -15,3 +15,6 @@
 .key{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 16px}.key small{grid-column:1/-1;color:var(--dim)}
 .key code{font-size:14px;overflow-wrap:anywhere;color:var(--ink)}
 .set input:disabled,.set textarea:disabled,.set select:disabled{opacity:1;color:var(--dim);background:var(--soft)}
+.videos .wide{grid-column:1/-1}.titles{max-height:55vh;overflow:auto;margin:8px 0}.titles a{overflow-wrap:anywhere}
+.row button[aria-pressed=true]{color:var(--ink);text-decoration:none;font-weight:700}
+.set label.check{align-items:start}.set label.check input{flex:none;margin-top:3px}
