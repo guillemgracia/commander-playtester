@@ -1,4 +1,5 @@
 """Stand-in for the Forge engine: same HTTP contract, made-up results. Tests only."""
+import gzip
 import json
 import random
 import re
@@ -10,12 +11,32 @@ GAMES = {}
 UNKNOWN = {"Card Forge Lacks"}
 
 
+def replay(dck):
+    """One card played, with everything a real replay can hold."""
+    names = re.findall(r"^\d+ ([^|\n]+)", dck, re.M)[:12]
+    seats = ["Seat1", "Seat2", "Seat3", "Seat4"]
+    cards = {f"{s}{i}": {"name": n, "type": "Artifact"} for s in range(4) for i, n in enumerate(names * 4)}
+    zones = {"stack": []}
+    for s in range(4):
+        ids = [{"id": f"{s}{i}"} for i in range(len(names) * 4)]
+        zones.update({f"{s}/{z}": [] for z in ("battlefield", "graveyard", "exile")})
+        zones.update({f"{s}/command": ids[:1], f"{s}/hand": ids[1:4], f"{s}/library": ids[4:]})
+    f = {"turn": 1, "phase": "MAIN1", "active": 0, "seat": 0, "focus": ["01"], "cards": {}, "zones": {}, "players": {}}
+    frames = [{**f, "kind": "start", "text": "The game begins", "cards": cards, "zones": zones, "players": {str(s): {"life": 40} for s in range(4)}},
+              {**f, "kind": "cast", "text": "Seat1 casts it", "zones": {"0/hand": zones["0/hand"][1:], "stack": [{"id": "01"}]}},
+              {**f, "kind": "resolve", "text": "It resolves", "zones": {"stack": [], "0/hand": zones["0/hand"][1:2], "0/battlefield": [{"id": "01", "tapped": True, "counters": {"charge": 2}}, {"id": "t1", "pt": "1/1", "attacking": 2}, {"id": "03", "attached_to": "t1"}]},
+               "cards": {"t1": {"name": "Soldier", "type": "Creature - Soldier", "token": True}}},
+              {**f, "kind": "move", "text": "Seat2 exiles a card", "zones": {"1/exile": zones["1/hand"][:1], "1/hand": zones["1/hand"][1:]}, "players": {"1": {"life": 31, "poison": 2, "commander_damage": {"Boss": 9}}}}]
+    lines = [{"type": "replay", "v": 1, "seats": seats, "winner": 0, "turns": 1, "unknown": []}, *frames]
+    return gzip.compress("\n".join(json.dumps(x) for x in lines).encode())
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def send(self, code, body, kind="application/json"):
-        data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
+        data = body if isinstance(body, bytes) else body.encode() if isinstance(body, str) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
@@ -33,6 +54,8 @@ class Handler(BaseHTTPRequestHandler):
         g = GAMES[gid]
         if self.path.endswith("/log"):
             return self.send(200, f"Fake game {gid}\nTurn 1: ...", "text/plain")
+        if self.path.endswith("/replay"):
+            return self.send(200, g["replay"], "application/gzip")
         if time.time() < g["ends"]:
             return self.send(200, {"status": "running", "error": None, "result": None})
         self.send(200, {"status": "done", "error": None, "result": g["result"]})
@@ -43,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
             names = re.findall(r"^\d+ (.+)$", body["dck"], re.M)
             return self.send(200, {"unsupported": [n for n in names if n in UNKNOWN]})
         rng = random.Random(body["seed"])
-        GAMES[body["id"]] = {"ends": time.time() + 0.2, "result": {
+        GAMES[body["id"]] = {"ends": time.time() + 0.2, "replay": replay(body["seats"][0]["dck"]), "result": {
             "winner": rng.choice([0, 1, 2, 3, 3, None]), "turns": rng.randint(6, 16), "duration_s": 41.0,
             "timed_out": rng.random() < .05,
             "seats": [{"commander_cast_turn": rng.randint(3, 7), "mulligans": rng.randint(0, 1),

@@ -47,6 +47,11 @@ class Engine:
         r = self.http.get(f"/games/{game_id}/log")
         return r.text if r.status_code == 200 else None
 
+    def replay(self, game_id):
+        """The gzipped replay as the engine wrote it, or None from an engine that has none."""
+        r = self.http.get(f"/games/{game_id}/replay")
+        return r.content if r.status_code == 200 else None
+
     def cancel(self, game_id):
         try:
             self.http.delete(f"/games/{game_id}")
@@ -60,8 +65,8 @@ def engine_id(game):
 
 
 class Runner:
-    def __init__(self, db, engine, timeout_s=900):
-        self.db, self.engine, self.timeout_s = db, engine, timeout_s
+    def __init__(self, db, engine, timeout_s=900, matches=None):
+        self.db, self.engine, self.timeout_s, self.matches = db, engine, timeout_s, matches
         self.wake = threading.Event()
         self.checked = {}      # snapshot -> (renames, unsupported)
         self.popular = None
@@ -213,6 +218,8 @@ class Runner:
             self.db.run("UPDATE games SET status='waiting' WHERE id=? AND status='sent'", g["id"])
         elif state["status"] in ("done", "failed"):
             ok = state["status"] == "done" and state.get("result")
+            if ok and self.matches and (raw := self.engine.replay(engine_id(g))):
+                self.matches.keep(g, raw)
             self.db.run("UPDATE games SET status=?, result=?, error=?, log=? WHERE id=? AND status='sent'",
                         "done" if ok else "failed", json.dumps(state.get("result")) if ok else None,
                         None if ok else (state.get("error") or "The engine gave no result"),

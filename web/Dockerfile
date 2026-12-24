@@ -5,6 +5,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app app
 COPY static static
+COPY --from=dataset games/mage-bench games/mage-bench
+ENV GAME_LIBRARY=/srv/games/mage-bench
 RUN useradd --uid 1000 app && mkdir /data && chown app /data
 USER app
 VOLUME /data

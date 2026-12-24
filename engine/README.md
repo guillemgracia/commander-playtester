@@ -8,6 +8,8 @@ Plays 4-player Commander games headless with [Forge](https://github.com/Card-For
 | `src/parse_log.py` | Turns an event log into a JSON result |
 | `src/engine.py` | HTTP service, game queue and worker pool; unfinished games restart after a reboot |
 | `src/make_pods.py`, `src/run_shard.sh` | Batch runs outside the container, used for the bake-off |
+| `src/ReplayWriter.java` | Writes a game down so it can be watched |
+| `src/check_replay.py` | Plays a replay back and checks that it is consistent |
 | `src/check_records.py` | Checks recorded choices against `docs/decision-format.md` |
 | `src/smoke_test.py` | End-to-end check: `python3 src/smoke_test.py http://host:8081 <folder with .dck files>` |
 | `src/SeatPlayer.java` | Records a seat's choices, and lets a program outside Forge make them |
@@ -19,11 +21,11 @@ Environment: `WORKERS` (parallel games, default 2), `HEAP` (Java heap per worker
 
 ## API
 
-- `GET /health`: `ok`, `forge_version`, `ais`, `ai_details` (`id`, `label`, `description`), `workers`, `busy`. Returns 503 until Forge has loaded.
+- `GET /health`: `ok`, `forge_version`, `ais`, `ai_details` (`id`, `label`, `description`), `workers`, `busy`, `replays`. Returns 503 until Forge has loaded.
 - `POST /check` `{"dck"}`: `{"unsupported": [...]}`, the cards Forge lacks.
 - `POST /games` `{"id", "seed", "timeout_s", "seats": [{"name", "dck", "ai"} x4]}`: 202. Repeating an id starts nothing new.
 - `GET /games/{id}`: `status` (`queued`, `running`, `done`, `failed`), `error`, `result`.
-- `GET /games/{id}/log`: readable game log. `DELETE /games/{id}`: cancels and forgets the game.
+- `GET /games/{id}/log`: readable game log. `GET /games/{id}/replay`: the game as a gzipped replay, 404 when there is none. `DELETE /games/{id}`: cancels and forgets the game.
 
 A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` true. Leave those out of win rates. `turns` counts every player's turn; `commander_cast_turn` and `lands_by_turn_5` use the seat's own turns; `eliminated_turn` uses the game's turn count. `mulligans` includes the free first one.
 
@@ -32,6 +34,10 @@ A game that reaches `timeout_s` is `done` with `winner` null and `timed_out` tru
 The service keeps every choice of every game in `/data/records/`, about 40 KB per game, as training data. Deleting a game keeps its record. Set `RECORD=0` to turn this off.
 
 `RECORD=1 src/run_shard.sh pods.tsv out` also writes `<pod>.jsonl.gz` with every choice of every seat, as described in [docs/decision-format.md](docs/decision-format.md). Recorded games can differ slightly from unrecorded ones with the same seed.
+
+## Replays
+
+Each game is also written as a replay, one frame per visible step, in the format of [docs/replay-format.md](docs/replay-format.md). Replays show every hand and library, so never train on them. `REPLAYS=0` turns them off.
 
 ## External AIs
 

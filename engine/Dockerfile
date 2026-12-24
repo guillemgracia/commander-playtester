@@ -16,7 +16,7 @@ FROM eclipse-temurin:21-jdk-noble AS runner
 ARG FORGE_VERSION=2.0.16
 COPY --from=forge /opt/forge/forge-gui-desktop-${FORGE_VERSION}-jar-with-dependencies.jar /forge.jar
 COPY src/*.java /src/
-RUN javac -nowarn -cp /forge.jar -d /build /src/PodRunner.java /src/SeatPlayer.java
+RUN javac -nowarn -cp /forge.jar -d /build /src/PodRunner.java /src/SeatPlayer.java /src/ReplayWriter.java
 
 FROM python:3.13-slim
 ARG FORGE_VERSION=2.0.16

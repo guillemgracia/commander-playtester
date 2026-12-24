@@ -36,6 +36,7 @@ jobs:
         if: hashFiles(format('{0}/Dockerfile', matrix.part)) != ''
         with:
           context: ${{ matrix.part }}
+          build-contexts: dataset=./dataset
           push: true
           tags: |
             ghcr.io/${{ github.repository }}-${{ matrix.part }}:latest

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 from . import decks as dk
 from .agent import MODELS, Agent
 from .db import DB
+from .matches import Matches
 from .runner import Engine, Runner
 from .stats import by_players, stand_ins, summarize
 from .sync import Sync
@@ -30,10 +32,13 @@ db = DB(os.environ.get("DB_PATH", "/data/playtester.db"))
 if os.environ.get("ARCHIDEKT_USER") and not db.get_setting("username"):
     db.set_setting("username", os.environ["ARCHIDEKT_USER"].strip())
 engine = Engine(os.environ.get("ENGINE_URL", "http://engine:8081"))
-runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S", "900")))
+DATA = Path(os.environ.get("DB_PATH", "/data/playtester.db")).parent
+matches = Matches(db, DATA, os.environ.get("GAME_LIBRARY") or Path(__file__).parents[2] / "dataset/games/mage-bench",
+                  lambda names: db.save_cards(dk.lookup_cards(names)))
+runner = Runner(db, engine, int(os.environ.get("GAME_TIMEOUT_S", "900")), matches)
 sync = Sync(db, int(os.environ.get("SYNC_HOUR", "4")))
-agent = Agent(db, os.environ.get("CLAUDE_HOME") or Path(os.environ.get("DB_PATH", "/data/playtester.db")).parent / "claude")
-videos = Videos(db, Path(os.environ.get("DB_PATH", "/data/playtester.db")).parent, agent)
+agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
+videos = Videos(db, DATA, agent)
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 
@@ -48,6 +53,7 @@ async def lifespan(_):
 
 app = FastAPI(title="Commander playtester", lifespan=lifespan)
 app.include_router(video_routes(videos))
+app.add_middleware(GZipMiddleware, minimum_size=20_000)
 
 
 @app.middleware("http")
@@ -168,7 +174,18 @@ def import_deck(body: Import):
     return {"id": db.save_deck(deck, kind)}
 
 
-learning = set()
+learning, lookups = set(), threading.Lock()
+
+
+def look_up(names):
+    with lookups:       # one at a time, and saved in parts so pictures show up while the rest is on its way
+        for i in range(0, len(names), 45):
+            try:
+                db.save_cards(dk.lookup_cards(names[i:i + 45]))
+            except dk.DeckError as e:
+                logging.warning("card lookup: %s", e)
+                learning.difference_update(names[i:])
+                return
 
 
 def learn_cards(names):
@@ -176,7 +193,7 @@ def learn_cards(names):
     names = [n for n in names if n not in learning]
     if names:
         learning.update(names)
-        threading.Thread(target=lambda: db.save_cards(dk.lookup_cards(names)), daemon=True).start()
+        threading.Thread(target=look_up, args=(names,), daemon=True).start()
 
 
 def suggestions(deck_id, cards):
@@ -337,6 +354,7 @@ def get_run(run_id: int):
                     " WHERE run_id=? ORDER BY idx", run_id):
         g["seats"] = [{"name": s["name"], "ai": s["ai"]} for s in json.loads(g["seats"])]
         g["result"] = json.loads(g["result"]) if g["result"] else None
+        g["replay"] = matches.replay_path(g).exists()
         games.append(g)
     return {**public_run(r), "game_list": games}
 
@@ -352,6 +370,7 @@ def stop_run(run_id: int):
 def delete_run(run_id: int):
     need(db.one("SELECT id FROM runs WHERE id=?", run_id))
     runner.stop(run_id)
+    matches.forget(db.all("SELECT id, seed FROM games WHERE run_id=?", run_id))
     db.run("DELETE FROM runs WHERE id=?", run_id)
     return {"ok": True}
 
@@ -359,6 +378,33 @@ def delete_run(run_id: int):
 @app.get("/api/games/{game_id}/log", response_class=PlainTextResponse)
 def game_log(game_id: int):
     return need(db.one("SELECT log FROM games WHERE id=?", game_id))["log"] or "No log was kept for this game."
+
+
+@app.get("/api/matches")
+def list_matches(q: str = "", source: str = "", offset: int = 0, limit: int = 40):
+    return matches.list(q, source, max(0, offset), min(max(1, limit), 100))
+
+
+@app.get("/api/matches/{match_id}")
+def get_match(match_id: str):
+    try:
+        return need(matches.get(match_id))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        logging.exception("match %s", match_id)
+        raise HTTPException(422, "This match can't be read") from None
+
+
+class Names(BaseModel):
+    names: list[str] = Field(max_length=2000)
+
+
+@app.post("/api/pictures")
+def pictures(body: Names):
+    """Picture ids by card name. Names seen for the first time are looked up in the background: ask again for those."""
+    found = {n: db.card(n) for n in dict.fromkeys(body.names)}
+    missing = [n for n, c in found.items() if not c]
+    learn_cards(missing)
+    return {"uids": {n: c["uid"] for n, c in found.items() if c}}
 
 
 @app.get("/")

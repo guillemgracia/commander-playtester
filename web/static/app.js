@@ -345,7 +345,7 @@ async function pollChat() {
     if (c.partial) rows.push(h('div', {class: 'msg assistant'}, ...prose(c.partial)));
     if (c.busy) rows.push(h('p', {class: 'did'}, (c.doing || 'Writing') + '…'));
     if (c.error) rows.push(h('p', {class: 'bad'}, c.error));
-    if (!c.enabled) rows.push(h('p', {}, 'The chat needs your Claude account. Run "claude setup-token" on a computer with Claude Code, add the token to the stack in Portainer as CLAUDE_CODE_OAUTH_TOKEN and redeploy.'));
+    if (!c.enabled) rows.push(h('p', {}, 'The chat needs your Claude account. Run "claude setup-token" on a computer with Claude Code and add the token under Settings.'));
     else if (!rows.length) rows.push(h('p', {class: 'dim'}, 'The agent sees this deck, its playtests and your collection. Tell it what you want: a theme, a power level, a budget, cards that must stay.'));
     log.replaceChildren(...rows);
     if (atEnd || first) log.scrollTop = log.scrollHeight;
@@ -419,7 +419,7 @@ async function showRun(id) {
     const won = res && (res.timed_out ? 'Over the time limit' : res.winner === null || res.winner === undefined ? 'Draw' : g.seats[res.winner].name + (res.winner === g.hero ? ' (you)' : ''));
     return h('tr', {}, h('td', {}, g.idx + 1), h('td', {}, won || live, g.error && h('div', {class: 'bad small'}, g.error)), h('td', {}, res ? Math.max(...res.seats.map(s => s.own_turns || 0)) || '' : ''),
       h('td', {class: 'small'}, g.seats.filter((_, i) => i !== g.hero).map(s => s.name).join(', ')),
-      h('td', {}, g.has_log ? h('button', {class: 'link', onclick: () => showLog(g.id, id)}, 'Log') : ''));
+      h('td', {class: 'row'}, g.replay && h('a', {href: '#/match/forge:' + g.id, onclick: close}, 'Watch'), g.has_log ? h('button', {class: 'link', onclick: () => showLog(g.id, id)}, 'Log') : ''));
   };
   dialog('log', h('h3', {}, `Playtest from ${when(r.created)}`), h('div', {class: 'scroll'}, h('table', {}, h('thead', {}, h('tr', {}, ...['Game', 'Winner', 'Turns', 'Opponents', ''].map(t => h('th', {}, t)))),
     h('tbody', {}, ...r.game_list.map(row)))), r.game_list.length ? '' : h('p', {class: 'dim'}, r.note || 'The games are being prepared.'), cancel('Close'));
@@ -457,6 +457,7 @@ async function refresh(force) {
   try { [status, decks] = await Promise.all([api('/status'), api('/decks')]); }
   catch { $('#engine').textContent = 'The app is not answering'; return; }
   drawSide();
+  if (Matches.open) return;
   if (page) await page.draw(force);
   else if (current) {
     try { await drawDeck(force); } catch { current = null; location.hash = ''; }
@@ -467,6 +468,7 @@ function route() {
   page = PAGES[location.hash] || null;
   current = m ? +m[1] : null; openRun = null; drawn = ''; chatDrawn = '';
   $('#main').scrollTop = 0; scrollTo(0, 0);
+  Matches.route(location.hash);
   if (chatOpen) current ? pollChat() : toggleChat(false);
   refresh(true).then(() => { if ((current || page) && innerWidth <= 760) $('#main').scrollIntoView(); });
 }
