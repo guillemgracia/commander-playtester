@@ -27,6 +27,7 @@ What the web app's table view plays back. One gzipped JSON Lines file per game: 
 - `cards` introduces a card the first time its id appears, or when its name changes: `name`, `type`, `token` (true for tokens), `copy` (true for copies).
 - `players` fields: `life`, `poison`, `commander_damage` ({"<card name>": 6}), `lost`, and `hand_size` / `library_size` only when the cards themselves are unknown.
 - `kind`: `start`, `turn`, `draw`, `land`, `cast`, `ability`, `resolve`, `attack`, `block`, `damage`, `move`, `end` or `other`. `seat` is who acted.
+- The `text` of a `resolve` frame ends with the cards it moved ("Diabolic Tutor resolves: Sol Ring to hand"), or says that a library search took no card.
 
 ## One step, one card
 
