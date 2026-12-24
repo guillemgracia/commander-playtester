@@ -210,10 +210,15 @@ final class SeatPlayer extends LobbyPlayerAi {
                     seat.record(q, i);
                     if (pick == null) { return null; }
                     plays++;
+                    Reasons told = Reasons.of(g);
+                    if (told != null && a.has("why")) { told.told(player, pick, a.get("why").getAsString()); }
                     return new ArrayList<>(List.of(pick));
                 } catch (RuntimeException e) { seat.refuse("play: " + e); }
             }
+            Reasons why = Reasons.of(g);
+            if (why != null) { why.begin(player, "play", null); }
             List<SpellAbility> forge = super.chooseSpellAbilityToPlay();
+            if (why != null) { why.played(player, forge == null || forge.isEmpty() ? null : forge.get(0)); }
             if (forge == null || forge.isEmpty()) {
                 seat.record(q, 0);
                 return forge;
@@ -355,7 +360,10 @@ final class SeatPlayer extends LobbyPlayerAi {
                     for (Card c : new ArrayList<>(combat.getAttackers())) { combat.removeFromCombat(c); }
                 }
             }
+            Reasons why = Reasons.of(player.getGame());
+            if (why != null) { why.begin(player, "attack", combat); }
             super.declareAttackers(attacker, combat);
+            if (why != null) { why.attacked(player, combat, mine.values()); }
             recordAttacks(q, combat);
         }
 
@@ -404,7 +412,10 @@ final class SeatPlayer extends LobbyPlayerAi {
                     for (Card c : mine.values()) { combat.undoBlockingAssignment(c); }
                 }
             }
+            Reasons why = Reasons.of(player.getGame());
+            if (why != null) { why.begin(player, "block", combat); }
             super.declareBlockers(defender, combat);
+            if (why != null) { why.blocked(player, combat); }
             recordBlocks(q, mine.values(), combat);
         }
 

@@ -15,8 +15,13 @@ PY
 FROM eclipse-temurin:21-jdk-noble AS runner
 ARG FORGE_VERSION=2.0.16
 COPY --from=forge /opt/forge/forge-gui-desktop-${FORGE_VERSION}-jar-with-dependencies.jar /forge.jar
+# Only used here: WeaveForge changes a few of Forge's AI classes so that they report their reasons.
+ADD --checksum=sha256:8cadd43ac5eb6d09de05faecca38b917a040bb9139c7edeb4cc81c740b713281 \
+    https://repo1.maven.org/maven2/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar /asm.jar
 COPY src/*.java /src/
-RUN javac -nowarn -cp /forge.jar -d /build /src/PodRunner.java /src/SeatPlayer.java /src/ReplayWriter.java
+RUN javac -nowarn -cp /asm.jar -d /weave /src/WeaveForge.java \
+ && java -cp /weave:/asm.jar WeaveForge /forge.jar /build \
+ && javac -nowarn -cp /build:/forge.jar -d /build /src/PodRunner.java /src/SeatPlayer.java /src/ReplayWriter.java /src/Reasons.java
 
 FROM python:3.13-slim
 ARG FORGE_VERSION=2.0.16

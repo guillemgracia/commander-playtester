@@ -159,7 +159,9 @@ public class PodRunner {
             @Subscribe public void turn(GameEventTurnBegan e) { snapshot(game, e.turnNumber(), snaps); }
         });
 
-        ReplayWriter replay = REPLAY ? new ReplayWriter(game) : null;
+        Reasons reasons = REPLAY ? new Reasons(game) : null;
+        Reasons.watch(reasons);
+        ReplayWriter replay = REPLAY ? new ReplayWriter(game, reasons) : null;
 
         var os = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         long cpu0 = os.getProcessCpuTime(), t0 = System.nanoTime();
@@ -182,6 +184,7 @@ public class PodRunner {
         }
         long wall = (System.nanoTime() - t0) / 1_000_000, cpu = (os.getProcessCpuTime() - cpu0) / 1_000_000;
         boolean stopped = ex.awaitTermination(20, TimeUnit.SECONDS);
+        Reasons.watch(null);
 
         String winner = "";
         GameOutcome o = game.getOutcome();
@@ -205,6 +208,7 @@ public class PodRunner {
         if (replay != null) {
             replay.write(dest.resolveSibling(f[0] + ".replay.jsonl.gz"), winner, game.getPhaseHandler().getTurn());
             if (replay.problem != null) { System.out.println("REPLAY " + f[0] + " stopped: " + replay.problem); }
+            if (reasons.problem != null) { System.out.println("REASONS " + f[0] + " stopped: " + reasons.problem); }
         }
         Files.move(tmp, dest, StandardCopyOption.ATOMIC_MOVE);
         System.out.printf("POD %s %s winner=%s turn=%d wall=%dms cpu=%dms%n", f[0], status, winner, game.getPhaseHandler().getTurn(), wall, cpu);
