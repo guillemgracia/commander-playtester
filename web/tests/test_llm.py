@@ -61,11 +61,16 @@ def use(web, name):
     assert r.status_code == 200 and "s3cret" not in r.text
 
 
+@pytest.fixture(autouse=True)
+def second_task(monkeypatch):
+    monkeypatch.setitem(llm.TASKS, "second", "Does something else")
+
+
 @pytest.mark.parametrize("name", [k for k in llm.VENDORS if k != "custom"])
 def test_every_vendor_answers_in_the_schema(web, vendor, name):
     use(web, name)
     SCRIPT[:] = [(200, 'Sure: ```json\n{"n": 3}\n```', "stop")]
-    a = main.llm.ask("judge", "Count", SCHEMA, "Be brief")       # without a choice of its own it follows the transcripts
+    a = main.llm.ask("second", "Count", SCHEMA, "Be brief")       # without a choice of its own it follows the transcripts
     assert a.data == {"n": 3} and a.usage == {"input": 50, "output": 7} and a.model == f"{name} big-1"
     sent = REQUESTS[0]
     assert sent["auth"] == "Bearer s3cret" and sent["messages"][0] == {"role": "system", "content": "Be brief"}
@@ -109,7 +114,7 @@ def test_settings(web, vendor):
     for bad in ({"custom_url": "file:///x"}, {"keys": {"github_token": "x"}}, {"tasks": {"videos": {"vendor": "x", "model": "y"}}}):
         assert web.put("/api/llm", json=bad).status_code == 400
     custom = {"vendor": "custom", "model": "own"}
-    assert web.put("/api/llm", json={"custom_url": vendor + "/", "tasks": {"judge": custom}}).json()["tasks"][1]["vendor"] == "custom"
+    assert web.put("/api/llm", json={"custom_url": vendor + "/", "tasks": {"second": custom}}).json()["tasks"][1]["vendor"] == "custom"
     SCRIPT[:] = [(200, '<think>{hm}</think>{"n": 1}', "stop")]
-    assert main.llm.ask("judge", "x", SCHEMA).data == {"n": 1} and REQUESTS[0]["auth"] is None
-    assert web.put("/api/llm", json={"tasks": {"judge": None}}).json()["tasks"][1]["follows"]
+    assert main.llm.ask("second", "x", SCHEMA).data == {"n": 1} and REQUESTS[0]["auth"] is None
+    assert web.put("/api/llm", json={"tasks": {"second": None}}).json()["tasks"][1]["follows"]

@@ -24,7 +24,7 @@ from .agent import MODELS, PROBLEMS, credentials, limit_reached
 log = logging.getLogger("llm")
 
 # what the models are used for. A task without a choice of its own follows the first one
-TASKS = {"videos": "Reads the transcripts", "judge": "Judges the matches"}
+TASKS = {"videos": "Reads the transcripts"}
 CLAUDE = "claude"
 VENDORS = {     # formats: how to ask for JSON, best first
     "openai": {"label": "OpenAI", "url": "https://api.openai.com/v1", "site": "https://platform.openai.com/api-keys", "env": "OPENAI_API_KEY"},
