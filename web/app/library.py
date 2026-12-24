@@ -29,7 +29,7 @@ from .matches import unique
 
 log = logging.getLogger("library")
 
-VERSION = 2
+VERSION = 1
 SCHEMA = """
 CREATE TABLE matches(
   id TEXT PRIMARY KEY,             -- forge:<game>-<seed>, forge-record:<key>, video:<id>, mage:<id>
@@ -102,7 +102,6 @@ CREATE TABLE seats(
   ai_decisions INTEGER,            -- outside AIs only: decisions asked, and how many Forge had to make instead
   ai_fallbacks INTEGER,
   stats TEXT NOT NULL,             -- JSON with everything the source says about this seat
-  player_doubt TEXT,               -- why `player` may not be who really chose, null when there is no doubt: see doubt()
   PRIMARY KEY(match_id, seat)
 );
 CREATE INDEX seats_deck ON seats(deck);
@@ -147,29 +146,13 @@ CREATE TABLE cards(
   mana TEXT, cmc REAL, type_line TEXT, text TEXT, colors TEXT, power TEXT, toughness TEXT, game_changer INTEGER
 );
 CREATE INDEX cards_front ON cards(front);
-"""
-TRAINING = """
 CREATE VIEW training AS            -- one row per match worth training on
-  SELECT m.*, COALESCE(p.score, j.score) AS score, j.score AS judge_score, p.score AS person_score, r.kind AS record_kind, r.steps, r.real_steps, r.mistakes,
-    (SELECT COUNT(*) FROM seats s WHERE s.match_id=m.id AND s.player_doubt IS NOT NULL) AS doubtful_players
+  SELECT m.*, COALESCE(p.score, j.score) AS score, j.score AS judge_score, p.score AS person_score, r.kind AS record_kind, r.steps, r.real_steps, r.mistakes
   FROM matches m JOIN records r ON r.match_id=m.id LEFT JOIN judgements j ON j.match_id=m.id
     LEFT JOIN reviews p ON p.match_id=m.id
   WHERE m.finished=1 AND COALESCE(p.score, j.score, 0)<2
     AND NOT EXISTS(SELECT 1 FROM matches o JOIN records x ON x.match_id=o.id WHERE o.fingerprint=m.fingerprint AND o.rowid<m.rowid);
 """
-# Until commit e70e636 Forge's look-ahead stopped working partway through most Commander games, and Forge's standard rules
-# played on under its name. Results name the engine's commit only since just after that fix, so one without it is in doubt.
-LOOK_AHEAD, LOOK_AHEAD_BROKE = ("mc", "mc-hard", "mc:Hard"), "look-ahead may have stopped"
-UPGRADE = f"""
-ALTER TABLE seats ADD COLUMN player_doubt TEXT;
-UPDATE seats SET player_doubt='{LOOK_AHEAD_BROKE}' WHERE player IN {LOOK_AHEAD}
-  AND match_id IN(SELECT id FROM matches WHERE source='forge' AND engine_revision IS NULL);
-DROP VIEW training;
-"""
-
-
-def doubt(match, player):
-    return LOOK_AHEAD_BROKE if match["source"] == "forge" and not match.get("engine_revision") and player in LOOK_AHEAD else None
 
 
 def split_of(fingerprint):
@@ -228,8 +211,8 @@ class Library:
         have = self.con.execute("PRAGMA user_version").fetchone()[0]
         if have > VERSION:
             raise RuntimeError(f"{path} was written by a newer version of the app")
-        if have < VERSION:
-            self.con.executescript(f"BEGIN;{UPGRADE if have else SCHEMA}{TRAINING}PRAGMA user_version={VERSION};COMMIT;")
+        if have < 1:
+            self.con.executescript(f"BEGIN;{SCHEMA}PRAGMA user_version=1;COMMIT;")
 
     def all(self, sql, *args):
         with self.lock:
@@ -258,7 +241,7 @@ class Library:
                 for n, s in enumerate(seats):
                     won = None if not decided or (winner is None and match["source"] != "forge") else int(n == winner)
                     self._insert("seats", {"match_id": match["id"], "seat": n, "record_name": s["name"], "bracket_from": "unknown", "won": won,
-                                           "stats": "{}", "player_doubt": doubt(match, s["player"]), **s})
+                                           "stats": "{}", **s})
                 if record:
                     self._record(match["id"], *record)
                 self.con.execute("COMMIT")
@@ -537,7 +520,6 @@ class Library:
                 "reviewed": self.one("SELECT COUNT(*) n FROM matches WHERE id IN(SELECT match_id FROM reviews UNION SELECT match_id FROM notes)")["n"],
                 "notes": self.one("SELECT COUNT(*) n FROM notes")["n"],
                 "brackets": {r["bracket"]: r["n"] for r in self.all("SELECT bracket, COUNT(*) n FROM seats WHERE bracket IS NOT NULL GROUP BY bracket")},
-                "doubtful": self.one("SELECT COUNT(DISTINCT match_id) n FROM seats WHERE player_doubt IS NOT NULL")["n"],
                 "timed_out": self.one("SELECT COUNT(*) n FROM matches WHERE timed_out=1")["n"], "bytes": self.one("SELECT page_count*page_size n FROM pragma_page_count, pragma_page_size")["n"]}
 
     def copy(self):

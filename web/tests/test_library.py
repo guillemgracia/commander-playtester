@@ -74,45 +74,6 @@ def test_older_records_find_their_game(web, lib):  # noqa: F811
     assert stray["playtest"] is None and {s["bracket"] for s in seats} == {None} and seats[0]["record_name"] == "Seat1"
 
 
-def test_look_ahead_from_before_the_fix_is_in_doubt(web, lib, tmp_path):  # noqa: F811
-    fixed, old, late = play(web, "Fixed", 1), play(web, "Broken", 1), play(web, "Broken too", 1)
-
-    def forget(run):
-        [g] = run["game_list"]
-        main.db.run("UPDATE games SET result=? WHERE id=?", json.dumps({k: v for k, v in g["result"].items() if k != "engine_revision"}), g["id"])
-
-    def doubts():
-        return {run["id"]: {s["player"]: s["player_doubt"] for s in lib.all("SELECT * FROM seats WHERE match_id=?", rows_of(lib, run)[0]["id"])}
-                for run in (fixed, old, late) if rows_of(lib, run)}
-    forget(old)
-    lib.sync()
-    main.db.run("UPDATE games SET status='sent' WHERE run_id=?", late["id"])
-    lib.con.execute("DELETE FROM matches WHERE playtest=?", (playtest(late),))
-    match_id = rows_of(lib, old)[0]["id"]
-    lib.con.execute("INSERT INTO reviews VALUES(?,1,5)", (match_id,))
-    lib.con.execute("INSERT INTO notes(match_id,kind,text,better,moment,created,changed) VALUES(?,'bad','Why?','','{}',5,5)", (match_id,))
-    # the file as version 1 left it
-    lib.con.executescript("DROP VIEW training; ALTER TABLE seats DROP COLUMN player_doubt; CREATE VIEW training AS SELECT * FROM matches; PRAGMA user_version=1;")
-    kept = {t: lib.all(f"SELECT * FROM {t} ORDER BY 1, 2") for t in ("matches", "seats", "records", "reviews", "notes")}
-    lib.con.close()
-    with pytest.raises(ValueError):
-        load_matches.Library(lib.path)
-    lib = lb.Library(main.db, main.matches, main.engine, lib.path)
-    assert kept == {t: [{k: v for k, v in r.items() if k != "player_doubt"} for r in lib.all(f"SELECT * FROM {t} ORDER BY 1, 2")] for t in kept}
-    forget(late)                    # an old game that arrives after the upgrade
-    main.db.run("UPDATE games SET status='done' WHERE run_id=?", late["id"])
-    lib.sync()
-    broken = {"mc": lb.LOOK_AHEAD_BROKE, "heuristic": None}
-    assert doubts() == {fixed["id"]: {"mc": None, "heuristic": None}, old["id"]: broken, late["id"]: broken}
-    assert lib.view()["doubtful"] == lib.one("SELECT COUNT(*) n FROM matches m WHERE EXISTS(SELECT 1 FROM seats WHERE match_id=m.id AND player_doubt<>'')")["n"]
-    assert lib.one("SELECT doubtful_players n FROM training WHERE id=?", match_id)["n"] == 1
-    with load_matches.Library(lib.path) as data:
-        found = {m.id: m for m in data.matches(source="forge", cut_off=True)}
-        assert [c["player_doubt"] for c in found[match_id].choices(player="mc")] == [lb.LOOK_AHEAD_BROKE]
-        assert not list(found[match_id].choices(player="mc", sure_player=True)) and list(found[match_id].choices(sure_player=True))
-        assert list(found[rows_of(lib, fixed)[0]["id"]].choices(player="mc", sure_player=True))
-
-
 def test_record_that_is_late(web, lib, monkeypatch):  # noqa: F811
     run = play(web, "Late", 1)
     with monkeypatch.context() as m:
