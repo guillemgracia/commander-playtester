@@ -1,0 +1,62 @@
+# One door to all your AI models, for this app and any other. It runs Bifrost, https://github.com/maximhq/bifrost
+# Paste this into a Portainer stack of its own. How to set it up and use it is in README.md, next to this file.
+# Never write a key or password in this file. Set them in Portainer only.
+name: llm-gateway
+services:
+  gateway:
+    image: maximhq/bifrost:v2.9.2@sha256:1d0a243bf1d1c3e52c4673e0b8a0fca937774c3172e46023d1b5865cde76352e   # for a PC and a Raspberry Pi
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8090}:8080"
+    environment:
+      TZ: ${TZ:-Europe/Madrid}
+      GOMEMLIMIT: 400MiB
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD, for the page of the gateway}
+      PLAYTESTER_KEY: ${PLAYTESTER_KEY:?Set PLAYTESTER_KEY, it must start with sk-bf-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY, from https://aistudio.google.com/apikey}
+      # What the gateway starts with. Later changes are made on its page, and stay until the same part changes here.
+      CONFIG: |
+        {
+          "$$schema": "https://www.getbifrost.ai/schema",
+          "client": {
+            "enforce_auth_on_inference": true,
+            "enable_logging": true,
+            "disable_content_logging": true,
+            "log_retention_days": 30,
+            "initial_pool_size": 20,
+            "max_request_body_size_mb": 20
+          },
+          "config_store": {"enabled": true, "type": "sqlite", "config": {"path": "/app/data/config.db"}},
+          "logs_store": {"enabled": true, "type": "sqlite", "config": {"path": "/app/data/logs.db"}},
+          "providers": {
+            "gemini": {
+              "keys": [{"name": "gemini", "value": "env.GEMINI_API_KEY", "models": ["*"], "weight": 1}],
+              "network_config": {"default_request_timeout_in_seconds": 900, "stream_idle_timeout_in_seconds": 900, "max_retries": 1, "retry_backoff_initial": 5000, "retry_backoff_max": 30000},
+              "concurrency_and_buffer_size": {"concurrency": 4, "buffer_size": 20}
+            }
+          },
+          "governance": {
+            "auth_config": {"is_enabled": true, "admin_username": "env.ADMIN_USER", "admin_password": "env.ADMIN_PASSWORD"},
+            "virtual_keys": [{
+              "id": "playtester", "name": "playtester", "value": "env.PLAYTESTER_KEY", "is_active": true,
+              "provider_configs": [
+                {"provider": "gemini", "key_ids": ["*"], "allowed_models": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]},
+                {"provider": "openrouter", "key_ids": ["*"], "allowed_models": ["regex:.*:free"]}
+              ]
+            }],
+            "routing_rules": [{
+              "id": "transcripts", "name": "transcripts", "description": "Reads the transcripts of video games", "priority": 10,
+              "cel_expression": "model == \"transcripts\"",
+              "targets": [{"provider": "gemini", "model": "gemini-helium", "weight": 1}],
+              "fallbacks": ["gemini/gemini-4-hydrogen", "gemini/gemini-3.8-flash", "gemini/gemini-3.6-flash", "gemini/gemini-3.5-flash-lite", "gemini/gemini-3.1-flash-lite"]
+            }]
+          }
+        }
+    entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$CONFIG\" > /app/data/config.json && exec /app/docker-entrypoint.sh /app/main"]
+    logging:
+      options: {max-size: 5m, max-file: "2"}      # little to write on the card of a Raspberry Pi
+    volumes:
+      - data:/app/data
+volumes:
+  data:
