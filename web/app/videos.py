@@ -597,7 +597,8 @@ class Verdict:
         return self
 
 
-SCARCE = 36 * 3600      # seconds after a limit per day in which first readings go before rebuilding
+SCARCE = 36 * 3600      # seconds after a limit per day in which most requests go to first readings
+READINGS = 3            # requests for them, for each one that rebuilding gets
 CHECKS = 1              # a new number has the games that did not pass checked again, without the AI
 UNCHECKED = "Forge could not check it"
 
@@ -1100,6 +1101,7 @@ class Videos:
             e.began = began
             raise
         self.slow.pop(kind, None)
+        with self.taking: self.db.set_setting("videos_shares", {**self.shares(), kind: self.shares()[kind] + 1})
         blocked, until, renews = BLOCKS[kind]
         if self.state[blocked]:
             self.state.update({blocked: None, until: 0, renews: None})
@@ -1196,16 +1198,44 @@ class Videos:
         day, count = self.db.get_setting("videos_rebuilt", ["", 0])
         return count if day == str(date.today()) else 0
 
-    def next_failed(self, c):
-        """The next game to read again: the ones the person asked for, then the ones that were begun, then the others up to the number per day."""
+    def failed(self):
+        """The games that did not pass and were not read again yet. `counts` when it would be one of the number per day: neither asked for by the person nor begun."""
         begun = {f.stem for f in self.halves.glob("*.json")}
         rows = [r for r in self.db.all(f"""SELECT v.*, {VERDICT} passed FROM {JUDGED} WHERE v.status IN ('review','failed','verified') AND COALESCE(v.again,'')!='done'""")
                 if r["id"] not in self.work and (r["again"] or r["status"] == "failed" or r["passed"] == 0) and (self.texts / f"{r['id']}.txt").exists()]
-        rows = [r for r in rows if time.time() >= self.later.get(r["id"], 0)]
+        rows = [{**r, "counts": not r["again"] and r["id"] not in begun} for r in rows]
+        return [r for r in rows if not r["counts"] or not (self.rebuilder and self.rebuilder.matches.noted(f"video:{r['id']}"))]
+
+    def next_failed(self, c):
+        """The next game to read again: the ones the person asked for, then the ones that were begun, then the others up to the number per day."""
         free = self.rebuilt_today() < c["rebuilds"]
-        rows = [r for r in rows if r["again"] or r["id"] in begun or free and not (self.rebuilder and self.rebuilder.matches.noted(f"video:{r['id']}"))]
-        video = min(rows, key=lambda r: (not r["again"], r["id"] not in begun, r["added"]), default=None)
-        return video and {**video, "counts": not video["again"] and video["id"] not in begun}
+        rows = [r for r in self.failed() if time.time() >= self.later.get(r["id"], 0) and (free or not r["counts"])]
+        return min(rows, key=lambda r: (not r["again"], r["counts"], r["added"]), default=None)
+
+    def shares(self):
+        """How many requests were answered for first readings and for rebuilding, on Google's day."""
+        day = int(renewal())
+        now = self.db.get_setting("videos_shares", {})
+        return now if now.get("day") == day else {"day": day, "read": 0, "rebuild": 0}
+
+    def first(self, c):
+        """How many readings go before the next rebuild. While requests are scarce and transcripts wait, rebuilding gets a quarter of them, one game at a time:
+        a first reading is one request, a rebuild is several, but the games that failed must not wait forever."""
+        if not self.scarce() or not self.readable(c): return 0
+        now = self.shares()
+        return max(0, READINGS * now["rebuild"] - now["read"] + 1)
+
+    def why_waiting(self, c):
+        """How many failed games wait to be rebuilt, and what for."""
+        rows = self.failed()
+        if not rows: return None
+        soon = [r for r in rows if time.time() >= self.later.get(r["id"], 0)]
+        out = {"games": len(rows)}
+        if not soon: return {**out, "why": "later", "until": min(self.later[r["id"]] for r in rows)}
+        if any(not r["counts"] for r in soon): return {**out, "why": "next"}
+        if self.rebuilt_today() >= c["rebuilds"]: return {**out, "why": "number" if c["rebuilds"] else "off"}
+        n = self.first(c)
+        return {**out, "why": "readings", "readings": n} if n else {**out, "why": "next"}
 
     def scarce(self):
         """Whether a model was at its limit per day not long ago, so that every request counts."""
@@ -1215,7 +1245,7 @@ class Videos:
         def choose():
             if self.rests("rebuild"): return None
             video = self.next_failed(c)
-            if video and video["counts"] and self.scarce() and self.readable(c): return None      # a first reading is one request, this is several
+            if video and video["counts"] and (self.first(c) or self.scarce() and self.readable(c) and any(w["kind"] == "rebuild" for w in self.work.copy().values())): return None
             if video and video["counts"]: self.count("videos_rebuilt", 1)
             return video
         video = self.take("rebuild", choose, "Reading it again in parts")
@@ -1669,7 +1699,7 @@ class Videos:
                 "hold": self.held(), "fetching": self.fetching and self.fetching[1], "daily_fixed": "daily" in self.given,
                 "daily": c["daily"], "limit": c["limit"], "read_today": self.read_today(), "waiting_for_tomorrow": self.read_today() >= c["limit"], "channels": self.progress(c),
                 "own": len(self.games("")), "rebuilds": c["rebuilds"], "nearly_empty": len(self.nearly_empty()), "rebuilt_today": self.rebuilt_today(), "again_until": self.state["again_until"] if self.state["again_blocked"] else None,
-                "renews": self.state["renews"], "again_renews": self.state["again_renews"], "requests": self.llm.tallied(), "work": self.at_work(), "parallel": c["parallel"]}
+                "renews": self.state["renews"], "again_renews": self.state["again_renews"], "rebuild_waits": self.why_waiting(c), "requests": self.llm.tallied(), "work": self.at_work(), "parallel": c["parallel"]}
 
 
 def routes(videos):

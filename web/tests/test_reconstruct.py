@@ -167,8 +167,19 @@ def test_no_answer_costs_nothing(web, on, monkeypatch):  # noqa: F811
     on.add({"id": "d" * 11, "title": "Game d"}, "waiting")               # one request for this one, several for a rebuild
     (on.texts / ("d" * 11 + ".txt")).write_text(GAME_TALK)
     monkeypatch.setattr(main.llm, "ask", reader(g, asked, first=first))
-    assert not on.rebuild_next(on.config())
-    on.state.update(blocked="limit", until=time.time() + 99)              # but nothing waits for a model that can't be asked
+    on.db.set_setting("videos_shares", {**on.shares(), "read": 3, "rebuild": 1})
+    waits = lambda: web.get("/api/videos").json()["rebuild_waits"]  # noqa: E731
+    assert not on.rebuild_next(on.config()) and waits() == {"games": 1, "why": "readings", "readings": 1}
+    on.db.set_setting("videos_shares", {**on.shares(), "read": 4})        # a quarter is for rebuilding
+    assert waits()["why"] == "next" and on.next_failed(on.config()) and not on.first(on.config())
+    on.db.set_setting("videos_shares", {**on.shares(), "read": 0})
+    on.db.run("UPDATE videos SET again='asked' WHERE id='abcdefghijk'")
+    assert waits()["why"] == "next"                                       # the person's wish skips the wait
+    on.db.run("UPDATE videos SET again=NULL")
+    on.db.set_setting("videos", {"rebuilds": 0})
+    assert waits()["why"] == "off"
+    on.db.set_setting("videos", {"rebuilds": 3})
+    on.state.update(blocked="limit", until=time.time() + 99)              # and nothing waits for a model that can't be asked
     assert on.rebuild_next(on.config()) and on.rebuilt_today() == 1 and only(web)
 
 
