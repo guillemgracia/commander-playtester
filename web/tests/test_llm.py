@@ -212,12 +212,40 @@ def test_the_gateway_picks_the_model(web, vendor, gateway):
     SCRIPT[:] = [(200, '{"n": 3}', "stop")] * 2
     a = main.llm.ask("videos", "Count", SCHEMA)
     assert a.data == {"n": 3} and a.model == "gemini small" and REQUESTS[0]["model"] == "transcripts" and REQUESTS[0]["auth"] == "Bearer sk-bf-x"
-    assert main.llm.ask("videos", "Count", SCHEMA, prefer="openrouter a/b:free") and REQUESTS[1]["model"] == "openrouter/a/b:free"
-    SCRIPT[:] = [refusal(429, "Quota exceeded, retry in 39s"), (200, '{"n": 4}', "stop")]
-    assert main.llm.ask("videos", "Count", SCHEMA, prefer="gemini old").data == {"n": 4} and [r["model"] for r in REQUESTS[2:]] == ["gemini/old", "transcripts"]
+    assert main.llm.ask("videos", "Count", SCHEMA, prefer="openrouter a/b:free") and REQUESTS[1]["model"] == "transcripts"      # so its stand-ins apply
     r = web.get("/api/llm").json()
     assert r["gateway"] == vendor + "/v1" and r["next"] == [] and r["tasks"][0]["stack"] == "GATEWAY_URL" and "sk-bf-x" not in json.dumps(r)
     assert "gateway" not in [v["id"] for v in r["vendors"]] and main.llm.using is None
+
+
+def test_the_gateway_is_asked_with_a_gap(web, vendor, gateway, monkeypatch):
+    slept = []
+    monkeypatch.setattr(llm.time, "sleep", slept.append)
+    monkeypatch.setattr(llm, "TOKENS_A_MINUTE", 100)      # the stand-in says it read 50, so half a minute
+    monkeypatch.setattr(main.llm, "free_at", 0)
+    SCRIPT[:] = [(200, '{"n": 3}', "stop")] * 2 + [refusal(503, "overloaded"), (200, '{"n": 3}', "stop")]
+    main.llm.ask("videos", "x", SCHEMA)
+    assert slept == []
+    main.llm.ask("videos", "x", SCHEMA)
+    assert len(slept) == 1 and 29 < slept[0] <= 30
+    with pytest.raises(llm.Blocked): main.llm.ask("videos", "x" * 4000, SCHEMA)
+    main.llm.ask("videos", "x", SCHEMA)
+    assert 59 < slept[-1] <= 60      # a failure counts too, by the length of the text
+
+
+def test_a_limit_a_minute_is_a_short_wait(web, vendor, gateway, monkeypatch):
+    monkeypatch.setattr(main.llm, "limited", 0)
+    def wait(answer):
+        SCRIPT[:] = [answer]
+        with pytest.raises(llm.Blocked, match="reached their limit") as e: main.llm.ask("videos", "x", SCHEMA)
+        return round(e.value.until - time.time())
+    minute = refusal(429, "Quota exceeded for metric: input_token_count, limit: 250000\nPlease retry in 39s")
+    assert [wait(minute) for _ in range(4)] == [65, 300, 3600, 3600]      # still there: it is a limit a day
+    SCRIPT[:] = [(200, '{"n": 3}', "stop")]
+    main.llm.ask("videos", "x", SCHEMA)
+    assert wait(minute) == 65
+    monkeypatch.setattr(main.llm, "limited", 0)
+    assert wait(refusal(429, "Quota exceeded: requests per day")) == 3600
 
 
 @pytest.mark.parametrize("answer,says", [

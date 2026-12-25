@@ -47,6 +47,8 @@ VENDORS = {     # formats: how to ask for JSON, best first
     "gateway": {"label": "The LLM gateway", "url": None, "site": None, "env": "GATEWAY_KEY", "cost": "The gateway decides which model answers, and what may cost money"},
 }
 GATEWAY = "gateway"
+TOKENS_A_MINUTE = 180_000      # to send at most. Google's free limit is 250,000 for some models, and what the gateway tries again counts too
+SHORT_WAITS = (65, 300)        # seconds to wait after the first and the second limit in a row
 PURPOSES = {"videos": "transcripts"}      # what a task is called in the gateway
 CLAUDE_COST = "Counts toward your Claude plan. Paid per use with an API key"
 # Who takes over while the person has no list of their own: only models of the vendor in use that Google gives for free, each with its own daily limit
@@ -69,6 +71,13 @@ class Blocked(Problem):
     def __init__(self, text, until=None):
         super().__init__(text)
         self.until = until
+
+
+class Limit(Blocked):
+    """The gateway's models are at their limit. `daily` when it says so, `wait` is the time it asks for, in seconds."""
+    def __init__(self, text, daily, wait):
+        super().__init__(text)
+        self.daily, self.wait = daily, wait
 
 
 class Later(Blocked):
@@ -100,6 +109,8 @@ class LLM:
         self.stack, self.given = stack.read(SECRETS), stack.read(VARIABLES)
         self.on_change = []      # called after the settings change
         self.resting = {}        # (vendor, model) -> (until, why)
+        self.free_at = 0         # when the gateway may be asked again
+        self.limited = 0         # how often in a row the gateway was at its limit
         self.using = None        # the model that is answering now
         self.apply_claude()
 
@@ -241,9 +252,9 @@ class LLM:
     def ask(self, task, prompt, schema, system="", prefer=None):
         """An Answer whose data fits the JSON schema. Blocks for minutes, so never call it from a request.
 
-        `prefer` is the model of an earlier Answer: it goes first if it can, so that one game is read by one model.
+        `prefer` is the model of an earlier Answer: it goes first if it can, so that one game is read by one model. A gateway chooses by itself.
         """
-        if self.gateway(): return self._through_gateway(task, prompt, schema, system, prefer)
+        if self.gateway(): return self._through_gateway(task, prompt, schema, system)
         chain, stuck, weak = self.chain(task), [], None
         if prefer: chain.sort(key=lambda c: _name(*c) != prefer)
         for vendor, model in chain:
@@ -267,15 +278,23 @@ class LLM:
         if weak: raise Later(f"It waits for a better model, because the one that stood in failed: {weak}", until)
         raise Blocked("; ".join(dict.fromkeys(map(str, stuck))), until)
 
-    def _through_gateway(self, task, prompt, schema, system, prefer):
-        """Asks for the purpose. Only a game that is being corrected asks for its earlier model first."""
+    def _through_gateway(self, task, prompt, schema, system):
+        """Always asks for the purpose, because the gateway's rule with its stand-ins only applies to that name."""
         self.using = "the LLM gateway"
         try:
-            if prefer and " " in prefer:
-                try: return self._ask(GATEWAY, prefer.replace(" ", "/", 1), prompt, schema, system)
-                except Blocked as e: log.info("%s cannot go on with its game: %s", prefer, e)
-            return self._ask(GATEWAY, PURPOSES.get(task, task), prompt, schema, system)
+            answer = self._ask(GATEWAY, PURPOSES.get(task, task), prompt, schema, system)
+            self.limited = 0
+            return answer
+        except Limit as e:      # a limit a minute is over soon. One that is still there after two short waits is a limit a day
+            wait = 3600 if e.daily or self.limited >= len(SHORT_WAITS) else max(SHORT_WAITS[self.limited], e.wait)
+            self.limited += 1
+            raise Blocked(str(e), time.time() + wait) from e
         finally: self.using = None
+
+    def _pace(self):
+        """Waits until the gateway may be asked again without running into a limit a minute."""
+        wait = self.free_at - time.time()
+        if wait > 0: time.sleep(wait)
 
     def _ask(self, vendor, model, prompt, schema, system):
         if not self.ready(vendor):
@@ -345,6 +364,8 @@ class LLM:
                 elif formats[0]: body["response_format"] = {"type": formats[0]}
                 if vendor in ("openai", "gemini", "openrouter", "custom", GATEWAY): body["stream_options"] = {"include_usage": True}
                 if vendor == "openrouter" and formats[0]: body["provider"] = {"require_parameters": True}
+                spent = {}
+                if vendor == GATEWAY: self._pace()
                 try:
                     answer, spent, by = self._stream(vendor, body)
                     break
@@ -352,6 +373,8 @@ class LLM:
                     if len(formats) == 1: raise Problem(f"{self._who(vendor)} refused the request: {e}") from e
                     log.info("%s %s does not take %s: %s", vendor, model, formats[0], e)
                     formats.pop(0)
+                finally:
+                    if vendor == GATEWAY: self.free_at = time.time() + min(60, 60 * (spent.get("input") or len(text) / 4) / TOKENS_A_MINUTE)
             usage = {k: usage.get(k, 0) + v for k, v in spent.items()}
             if spent.get("input") and spent["input"] < len(text) / 12:
                 raise Problem(f"{by or model} read only the beginning. Give it a longer context (in Ollama, set OLLAMA_CONTEXT_LENGTH) or choose another model")
@@ -475,7 +498,10 @@ def _gateway_failure(code, text, url, name):
     said, kind = _message(data), str(data.get("type"))
     if code == 401: return Blocked("The LLM gateway does not accept the key. GATEWAY_KEY must be the key that the gateway has for this app")
     if code == 403: return Blocked(f"The LLM gateway does not allow this app to use the model: {said}")
-    if code in (402, 429): return Blocked(f"The models of the LLM gateway have reached their limit: {said.splitlines()[0]}")
+    if code == 402: return Blocked(f"The models of the LLM gateway have no credit left: {said}")
+    if code == 429:
+        daily, after = re.search(r"per.?day|daily", said, re.I), (data.get("extra_fields") or {}).get("retry_after_ms") or 0
+        return Limit(f"The models of the LLM gateway have reached their limit: {said.splitlines()[0]}", bool(daily), after / 1000)
     if kind == "upstream_credentials_exhausted": return Blocked(f"A key inside the LLM gateway is not accepted or has no credit left: {said}")
     if "auto resolve a provider" in said: return Blocked(f'The LLM gateway has no rule for "{name}". Add a routing rule with that name to it')
     if kind == "no_key_supports_model" or "no keys found" in said or "config for provider" in said or code == 404: return Blocked(f"The LLM gateway does not have the model of its rule: {said}")

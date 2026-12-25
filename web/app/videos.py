@@ -995,7 +995,8 @@ class Videos:
             except Problem as e:      # the game is good enough to keep without it
                 stopped = str(e)
                 break
-            if answer.model != state["model"]: state["helper"] = answer.model
+            helpers = state["helper"].split(" and ") if state.get("helper") else []
+            if answer.model not in (state["model"], *helpers): state["helper"] = " and ".join([*helpers, answer.model])
             better, used = corrections.apply(state["game"], answer.data, transcript)
             state.update(rounds=state["rounds"] + 1, found=state["found"] + len(new), told=[*state["told"], *(f["key"] for f in new)])
             if used:
