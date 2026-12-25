@@ -237,7 +237,7 @@ def test_a_limit_a_minute_is_a_short_wait(web, vendor, gateway, monkeypatch):
     monkeypatch.setattr(main.llm, "limited", 0)
     def wait(answer):
         SCRIPT[:] = [answer]
-        with pytest.raises(llm.Blocked, match="reached their limit") as e: main.llm.ask("videos", "x", SCHEMA)
+        with pytest.raises(llm.Blocked, match="reached their limit|no answer from its models") as e: main.llm.ask("videos", "x", SCHEMA)
         return round(e.value.until - time.time())
     minute = refusal(429, "Quota exceeded for metric: input_token_count, limit: 250000\nPlease retry in 39s")
     assert [wait(minute) for _ in range(4)] == [65, 300, 3600, 3600]      # still there: it is a limit a day
@@ -246,6 +246,8 @@ def test_a_limit_a_minute_is_a_short_wait(web, vendor, gateway, monkeypatch):
     assert wait(minute) == 65
     monkeypatch.setattr(main.llm, "limited", 0)
     assert wait(refusal(429, "Quota exceeded: requests per day")) == 3600
+    monkeypatch.setattr(main.llm, "limited", 0)
+    assert [wait(refusal(503, "overloaded")) for _ in range(3)] == [65, 300, 3600]
 
 
 @pytest.mark.parametrize("answer,says", [
