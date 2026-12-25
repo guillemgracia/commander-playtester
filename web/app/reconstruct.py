@@ -182,6 +182,11 @@ def doubts(game):
     return [f"{unsure} of {len(game['plays'])} plays are not certain"] if unsure > MOST_UNSURE * len(game["plays"]) else []
 
 
+def nearly(problems):
+    """Whether single corrections may be enough for a game that did not pass. When much of it is missing, they are not."""
+    return not any(re.search(r"^only \d+ plays|turns have no play|^\d+ players|plays are not certain", x) for x in problems)
+
+
 def told(game, **more):
     """What the record says about how it was rebuilt."""
     kinds = [p.get("basis", "heard") for p in game["plays"]]

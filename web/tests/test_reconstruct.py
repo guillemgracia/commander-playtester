@@ -100,6 +100,55 @@ def test_what_the_checks_learned_needs_no_ai(web, on, monkeypatch):  # noqa: F81
     assert on.rebuild_next(on.config()) and only(web)["passed"] == 1 and on.rebuilt_today() == 0 and saved(on)["made"] == record["made"]
 
 
+def nearly(web, on, monkeypatch, g, asked, **kw):  # noqa: F811
+    """A game that has all its plays but no winner, and the model for what comes next."""
+    first = {**g, "winner": ""}
+    monkeypatch.setitem(v.DEFAULTS, "rebuilds", 0)
+    monkeypatch.setattr(main.llm, "ask", reader(g, asked, first=first, **kw))
+    upload(web, text=transcript(g) + " and so Prof wins this whole game")
+    step(on)
+    assert only(web)["passed"] == 0 and len(asked) == 1
+    monkeypatch.setitem(v.DEFAULTS, "rebuilds", 3)
+
+
+WINNER = {"winner": "Prof", "winner_evidence": "so Prof wins this whole game"}
+
+
+def test_a_game_that_nearly_passes_takes_one_request(web, on, monkeypatch):  # noqa: F811
+    g, asked = game(), []
+    nearly(web, on, monkeypatch, g, asked, fix=fix(**WINNER))
+    assert on.rebuild_next(on.config()) and [t for t, _ in asked] == ["videos", "rebuild"] and "winner unclear" in asked[1][1]
+    row, now = only(web), saved(on)
+    assert row["passed"] == 1 and "corrected where the checks found something" in row["note"] and "read by small model, corrected by big model" in row["note"]
+    assert now["winner"] == "Prof" and now["check"]["rebuilt"]["parts"] == 0 and on.rebuilt_today() == 1 and not list(on.halves.iterdir())
+
+
+def test_parts_follow_when_corrections_are_not_enough(web, on, monkeypatch):  # noqa: F811
+    g, asked = game(), []
+    nearly(web, on, monkeypatch, g, asked)                                 # the model corrects nothing
+    read = main.llm.ask
+
+    def ask(task, prompt, *a, **kw):
+        if "<part>" in prompt and not on.state["again_until"]: raise llm.Blocked("limit", time.time() + 99)
+        return read(task, prompt, *a, **kw)
+    monkeypatch.setattr(main.llm, "ask", ask)
+    assert not on.rebuild_next(on.config()) and len(asked) == 2 and on.rebuilt_today() == 1
+    monkeypatch.setattr(main.llm, "ask", read)
+    on.resume()
+    assert on.rebuild_next(on.config())
+    assert sum("<findings>" in p for _, p in asked[:3]) == 1 and "<part>" in asked[2][1]      # the corrections are not asked for again
+    assert only(web)["passed"] == 1 and "rebuilt from 1 part" in only(web)["note"]
+
+
+def test_forge_notes_are_asked_about(web, on, monkeypatch):  # noqa: F811
+    g, asked = game(), []
+    nearly(web, on, monkeypatch, g, asked, fix=fix(**WINNER))
+    record = saved(on, "review")
+    record["check"]["forge"] = {"checked": True, "problem": "Forge could not play 9 of 36 plays with what the list holds", "notes": ["turn 4, X: it is missing from the list"]}
+    on.write(on.review / "abcdefghijk.json", record)
+    assert on.rebuild_next(on.config()) and "had trouble here: turn 4, X" in asked[1][1]
+
+
 def test_no_answer_costs_nothing(web, on, monkeypatch):  # noqa: F811
     def limit(*a, **kw):
         e = llm.Blocked("Google's free quota is used up", time.time() + 9999)

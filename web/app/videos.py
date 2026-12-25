@@ -1251,7 +1251,10 @@ class Videos:
         old = json.loads(stored.read_text(encoding="utf-8")) if stored else None
         first = self.as_game(old) if old else None
         before = self.weigh(video, first, decks, c) if first else None
-        if before: before = before.refused(old["check"]["forge"]) if (old["check"].get("forge") or {}).get("problem") else self.with_forge(vid, before) if before[0][0] == 0 else before
+        said = old and old["check"].get("forge") or {}
+        if before and said.get("problem"):      # Forge played this very game before
+            before.findings = before.findings + [{"play": None, "text": f"Forge's rules engine had trouble here: {n}", "worth": True, "key": f"forge {n}"} for n in said.get("notes", [])]
+        if before: before = before.refused(said) if said.get("problem") else self.with_forge(vid, before) if before[0][0] == 0 else before
         if before and before[0][0] == 0 and not video["again"]:      # the checks know more by now, and it passes without the AI
             record = {**before.record, "made": old["made"]}
             for k in ("judge", "rebuilt"):
@@ -1260,7 +1263,8 @@ class Videos:
             self.db.run("UPDATE videos SET uploaded=0 WHERE id=?", vid)
             return "verified", f"passes since the checks were improved; {old['made'].partition(' with ')[2] and 'read by ' + old['made'].partition(' with ')[2]}"
         if first and not first["plays"]: first = {**first, "winner": "", "eliminated": []}
-        state = json.loads(half.read_text(encoding="utf-8")) if half.exists() else {"at": 0, "game": reconstruct.begin(first), "models": [], "rounds": 0, "told": [], "out": 0, "split": [reconstruct.SIZE, reconstruct.MOST]}
+        state = json.loads(half.read_text(encoding="utf-8")) if half.exists() else {"at": 0, "game": reconstruct.begin(first), "models": [], "rounds": 0, "told": [], "out": 0, "split": [reconstruct.SIZE, reconstruct.MOST],
+                                                                                          "fix": bool(before and before[0][0] and "rebuilt" not in old["check"] and reconstruct.nearly(before.record["check"]["problems"]))}
 
         def ask(prompt, schema):
             if self.held() == "stopped": raise Stopped
@@ -1268,8 +1272,42 @@ class Videos:
             if answer.model not in state["models"]: state["models"].append(answer.model)
             return answer.data
 
+        def weigh(x):
+            self.say(vid, "Checking it, with the judge and Forge")
+            return self.with_forge(vid, self.weigh(video, x, decks, c))
+
+        def correct(now, game, name):
+            """The AI goes through what the judge and Forge found, until the game passes or nothing new comes up. `name` is where the state keeps the game."""
+            while state["rounds"] < reconstruct.ROUNDS and now[0][0]:
+                new = [f for f in now.findings if f["key"] not in state["told"]]
+                if not any(f["worth"] for f in new): break
+                self.say(vid, f"Correcting what the judge and Forge found, round {state['rounds'] + 1}")
+                answer = ask(corrections.request(question(video, text, decks), game, new[:60], deduce=True), corrections.schema(SCHEMA, deduce=True))
+                better, used = corrections.apply(game, answer, corrections.Transcript(text), deduce=reconstruct.known_cards(game))
+                state.update(rounds=state["rounds"] + 1, told=[*state["told"], *(f["key"] for f in new)])
+                if used:
+                    after = weigh(better)
+                    if after[0] <= now[0]: now, game = after, better
+                    else: used = 0
+                state[name] = game
+                self.save_draft(half, state)
+                if not used: break
+            return now, game
+
+        mended = weigh(state["mended"]) if state.get("mended") else None
+        if state.get("fix"):      # a game that nearly passes: one or two requests about what was found may be enough
+            now, game = correct(mended or before, state.get("mended") or first, "mended")
+            if not now[0][0]:
+                return self.keep_rebuilt_game(video, now, game, state, 0, first_by=old["made"].partition(" with ")[2])
+            if state.get("mended"):
+                mended = now
+                state.update(rounds=0, told=[], game=reconstruct.begin(game))
+            state["fix"] = False
+            if mended: self.save_draft(half, state)
+        if mended: first = state["mended"]
         game, pieces, asked = state["game"], reconstruct.split(text, *state.get("split", reconstruct.FORMER)), question(video, None, decks)
-        wrong = [f["text"] for f in before.findings] + (before.record["check"].get("forge") or {}).get("notes", []) if before else []
+        known = mended or before
+        wrong = [f["text"] for f in known.findings] + (known.record["check"].get("forge") or {}).get("notes", []) if known else []
         for i, (lead, part) in enumerate(pieces):
             if i < state["at"]: continue
             self.say(vid, f"Reading it again, part {i + 1} of {len(pieces)}")
@@ -1290,35 +1328,22 @@ class Videos:
             if state["out"] == len(pieces) and not first: return "skipped", "Not a Commander game"
             raise Problem("no plays were found")
 
-        def weigh(x):
-            self.say(vid, "Checking it, with the judge and Forge")
-            return self.with_forge(vid, self.weigh(video, x, decks, c))
-        now, transcript = weigh(game), corrections.Transcript(text)
-        whole = question(video, text, decks)
-        while state["rounds"] < reconstruct.ROUNDS and now[0][0]:      # a game that passes needs no more requests
-            new = [f for f in now.findings if f["key"] not in state["told"]]
-            if not any(f["worth"] for f in new): break
-            self.say(vid, f"Correcting what the judge and Forge found, round {state['rounds'] + 1}")
-            answer = ask(corrections.request(whole, game, new[:60], deduce=True), corrections.schema(SCHEMA, deduce=True))
-            better, used = corrections.apply(game, answer, transcript, deduce=reconstruct.known_cards(game))
-            state.update(rounds=state["rounds"] + 1, told=[*state["told"], *(f["key"] for f in new)])
-            if used:
-                after = weigh(better)
-                if after[0] <= now[0]: now, game = after, better
-                else: used = 0
-            state["game"] = game
-            self.save_draft(half, state)
-            if not used: break
-
-        made = " and ".join(state["models"])
+        now, game = correct(weigh(game), game, "game")
+        parts = len(pieces)
+        if mended and now[0] >= mended[0]: now, game, parts = mended, state["mended"], 0      # the corrected first reading was as good
         if before and (now[0] >= before[0] or video["status"] == "verified" and now.record["check"]["status"] != "verified"):
             return video["status"], self.tried(video, "; ".join(now.record["check"]["problems"]) or "the first reading was as good")
-        record, heard = now.record, reconstruct.told(game)
+        return self.keep_rebuilt_game(video, now, game, state, parts, first_by=old["made"].partition(" with ")[2] if old else "")
+
+    def keep_rebuilt_game(self, video, now, game, state, parts, first_by):
+        """Stores what came of it. Without parts it is the first reading with corrections. Returns (status, note)."""
+        vid, made, record, heard = video["id"], " and ".join(state["models"]), now.record, reconstruct.told(game)
+        if not parts: made = f"{first_by}, corrected by {made}"
         record["made"] = f"{date.today()} with {made}"
-        record["check"]["rebuilt"] = {**heard, "parts": len(pieces), "rounds": state["rounds"]}
+        record["check"]["rebuilt"] = {**heard, "parts": parts, "rounds": state["rounds"]}
         good = self.keep_game(vid, record, now.score, now.tried)
         self.db.run("UPDATE videos SET uploaded=0 WHERE id=?", vid)
-        counts = f"rebuilt from {len(pieces)} {'part' if len(pieces) == 1 else 'parts'} of the transcript: {heard['heard']} plays heard"
+        counts = (f"rebuilt from {parts} {'part' if parts == 1 else 'parts'} of the transcript" if parts else "corrected where the checks found something") + f": {heard['heard']} plays heard"
         for k, words in (("unproven", "without proof"), ("deduced", "worked out from other plays")):
             if heard[k]: counts += f", {heard[k]} {words}"
         return "verified" if good else "review", "; ".join([*record["check"]["problems"], *(f"the judge found a big error: {x}" for x in now.big), *said_by_forge(record), counts, f"read by {made}"])
