@@ -26,12 +26,13 @@ services:
       VIDEO_TITLE_SKIP: ${VIDEO_TITLE_SKIP:-}    # and none of these
       VIDEO_MIN_PLAYS: ${VIDEO_MIN_PLAYS:-}      # fewest plays in a game
       VIDEO_MIN_OK: ${VIDEO_MIN_OK:-}            # plays that must pass the checks, in %
-      VIDEO_ROUNDS: ${VIDEO_ROUNDS:-}            # how often the judge may send a game back to the AI, 0 to 5
+      VIDEO_PARALLEL: ${VIDEO_PARALLEL:-}        # games at the same time in each stage: AI reading, checking, rebuilding. 1 to 10, 4 when empty
       VIDEO_REBUILDS: ${VIDEO_REBUILDS:-}        # games that did not pass and are read again in parts, per day, 0 to 100
       GATEWAY_URL: ${GATEWAY_URL:-}              # your own LLM gateway, such as http://192.168.1.20:8090. It then picks the model, and the next four are not used
       LLM_VENDOR: ${LLM_VENDOR:-}                # reads the transcripts: claude, openai, gemini, openrouter, deepseek, mistral or custom
       LLM_MODEL: ${LLM_MODEL:-}                  # the vendor's name for the model
       LLM_FALLBACK: ${LLM_FALLBACK:-}            # takes over at a limit, in this order: gemini:gemini-3.8-flash, openrouter:some/model:free
+      LLM_TOKENS_MINUTE: ${LLM_TOKENS_MINUTE:-}  # with GATEWAY_URL: how much the app sends per minute, 180000 when empty. Raise it when your models allow more
       CUSTOM_LLM_URL: ${CUSTOM_LLM_URL:-}        # for custom, such as http://host.docker.internal:11434/v1
       GITHUB_UPLOAD: ${GITHUB_UPLOAD:-}          # true or false: upload finished video games
       GITHUB_REPO: ${GITHUB_REPO:-}

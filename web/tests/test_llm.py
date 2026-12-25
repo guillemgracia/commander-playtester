@@ -211,8 +211,8 @@ def test_the_gateway_picks_the_model(web, vendor, gateway):
     use(web, "openai")
     SCRIPT[:] = [(200, '{"n": 3}', "stop")] * 2
     a = main.llm.ask("videos", "Count", SCHEMA)
-    assert a.data == {"n": 3} and a.model == "gemini small" and REQUESTS[0]["model"] == "transcripts" and REQUESTS[0]["auth"] == "Bearer sk-bf-x"
-    assert main.llm.ask("videos", "Count", SCHEMA, prefer="openrouter a/b:free") and REQUESTS[1]["model"] == "transcripts"      # so its stand-ins apply
+    assert a.data == {"n": 3} and a.model == "gemini small" and REQUESTS[0]["model"] == "synthesis" and REQUESTS[0]["auth"] == "Bearer sk-bf-x"
+    assert main.llm.ask("videos", "Count", SCHEMA, prefer="openrouter a/b:free") and REQUESTS[1]["model"] == "synthesis"      # so its stand-ins apply
     r = web.get("/api/llm").json()
     assert r["gateway"] == vendor + "/v1" and r["next"] == [] and r["tasks"][0]["stack"] == "GATEWAY_URL" and "sk-bf-x" not in json.dumps(r)
     assert "gateway" not in [v["id"] for v in r["vendors"]] and main.llm.using == {}
@@ -221,7 +221,7 @@ def test_the_gateway_picks_the_model(web, vendor, gateway):
 def test_the_gateway_is_asked_with_a_gap(web, vendor, gateway, monkeypatch):
     slept, me = [], threading.current_thread()
     monkeypatch.setattr(llm.time, "sleep", lambda s: slept.append(s) if threading.current_thread() is me else None)      # the app's own threads sleep too
-    monkeypatch.setattr(llm, "TOKENS_A_MINUTE", 100)      # the stand-in says it read 50, so half a minute
+    monkeypatch.setattr(llm, "PACE", 100)      # the stand-in says it read 50, so half a minute
     monkeypatch.setattr(main.llm, "free_at", 0)
     SCRIPT[:] = [(200, '{"n": 3}', "stop")] * 2 + [refusal(503, "overloaded"), (200, '{"n": 3}', "stop")]
     main.llm.ask("videos", "x", SCHEMA)
@@ -235,7 +235,7 @@ def test_the_gateway_is_asked_with_a_gap(web, vendor, gateway, monkeypatch):
 
 
 def test_a_limit_a_minute_is_a_short_wait(web, vendor, gateway, monkeypatch):
-    monkeypatch.setattr(main.llm, "limited", 0)
+    monkeypatch.setattr(main.llm, "limits", {})
     def wait(answer):
         SCRIPT[:] = [answer]
         with pytest.raises(llm.Blocked, match="reached their limit|no answer from its models") as e: main.llm.ask("videos", "x", SCHEMA)
@@ -245,9 +245,9 @@ def test_a_limit_a_minute_is_a_short_wait(web, vendor, gateway, monkeypatch):
     SCRIPT[:] = [(200, '{"n": 3}', "stop")]
     main.llm.ask("videos", "x", SCHEMA)
     assert wait(minute) == 65
-    monkeypatch.setattr(main.llm, "limited", 0)
+    monkeypatch.setattr(main.llm, "limits", {})
     assert wait(refusal(429, "Quota exceeded: requests per day")) == 3600
-    monkeypatch.setattr(main.llm, "limited", 0)
+    monkeypatch.setattr(main.llm, "limits", {})
     assert [wait(refusal(503, "overloaded")) for _ in range(3)] == [65, 300, 3600]
 
 
@@ -255,13 +255,21 @@ def test_a_limit_a_minute_is_a_short_wait(web, vendor, gateway, monkeypatch):
     (refusal(401, "virtual key is required"), "GATEWAY_KEY must be"), (refusal(403, "Model 'x' is not allowed"), "does not allow"),
     (refusal(429, "Quota exceeded, retry in 39s"), "reached their limit"), (refusal(503, "overloaded"), "no answer from its models"),
     (refusal(502, "all configured keys", "upstream_credentials_exhausted"), "key inside the LLM gateway"),
-    (refusal(400, "could not auto resolve a provider for the request"), 'no rule for "transcripts"'),
     (refusal(400, "failed to get config for provider openai: not found"), "does not have the model"),
     ((404, "<html>Not here</html>", "raw"), "Something else than"), ((502, "<html>Bad gateway</html>", "raw"), "not ready")])
 def test_a_gateway_that_cannot_answer_pauses_the_queue(web, vendor, gateway, answer, says):
     SCRIPT[:] = [answer]
     with pytest.raises(llm.Blocked, match=says) as e: main.llm.ask("videos", "x", SCHEMA)
     assert type(e.value) is llm.Blocked and len(REQUESTS) == 1
+
+
+def test_the_former_name_still_works(web, vendor, gateway, monkeypatch):
+    monkeypatch.setattr(main.llm, "free_at", 0)
+    unknown = refusal(400, "could not auto resolve a provider for the request")
+    SCRIPT[:] = [unknown, unknown, (200, '{"n": 3}', "stop")]
+    assert main.llm.ask("rebuild", "x", SCHEMA).data == {"n": 3} and [r["model"] for r in REQUESTS] == ["reconstruction", "synthesis", "transcripts"]
+    SCRIPT[:] = [unknown, unknown]
+    with pytest.raises(llm.Blocked, match='no rule for "synthesis"'): main.llm.ask("videos", "x", SCHEMA)
 
 
 def test_a_gateway_that_is_down_or_half_set_up(web, vendor, gateway, monkeypatch):

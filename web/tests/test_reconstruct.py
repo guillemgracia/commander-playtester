@@ -46,7 +46,7 @@ def test_a_nearly_empty_reading_is_done_again_in_parts(web, on, monkeypatch):  #
     monkeypatch.setattr(rc, "SIZE", 4000)
     monkeypatch.setattr(main.llm, "ask", reader(g, asked, first={**g, "plays": g["plays"][:4], "turns": 4}))
     upload(web, text=transcript(g))
-    assert step(on) and only(web)["passed"] == 0 and [t for t, _ in asked] == ["videos"]      # no corrections: there is nothing to correct
+    assert step(on) and only(web)["passed"] == 0 and [t for t, _ in asked] == ["videos"]      # the checks need no AI
     assert step(on)
     row, game_now = only(web), saved(on)
     assert row["passed"] == 1 and "rebuilt from 4 parts" in row["note"] and "read by big model" in row["note"]
@@ -135,7 +135,8 @@ def test_deduced_plays_are_marked_and_limited():
 def test_forge_is_asked(web, on, monkeypatch):  # noqa: F811
     r = rebuild.Rebuilder(main.matches, main.rebuilder.engine)
     record = {**rc.as_record(game()), "id": "x"}
-    tried = r.trial("abc", record)
+    tried, replay, kept = r.trial("abc", record)
+    assert replay and kept
     assert tried and not main.matches.rebuilt("abc")
     notes = [{"index": 1, "state": "failed", "frame": 3, "notes": ["Seat2 had none."]}, {"index": 2, "state": "adjusted", "frame": 4, "notes": ["X was tapped in the rebuilt game."]},
              {"index": 3, "state": "adjusted", "frame": 5, "notes": ["Y was not on the battlefield, so it was put there: the play that brought it is missing from the list."]}]
@@ -171,13 +172,12 @@ def test_the_gateway_gets_its_own_name(monkeypatch):
     monkeypatch.setattr(main.llm, "free_at", 0)
     main.llm.ask("rebuild", "p", {})
     main.llm.ask("videos", "p", {})
-    assert names == ["reconstruction", "transcripts", "transcripts"]
+    assert names == ["reconstruction", "synthesis", "synthesis"]
     assert isinstance(llm._gateway_failure(400, '{"error":{"message":"could not auto resolve a provider for the request"}}', "u", "reconstruction"), llm.NoRule)
 
 
 def test_nearly_empty_games_go_back_in_the_queue(web, on, monkeypatch):  # noqa: F811
     monkeypatch.setitem(v.DEFAULTS, "rebuilds", 0)
-    monkeypatch.setitem(v.DEFAULTS, "rounds", 0)
     g = game()
     monkeypatch.setattr(main.llm, "ask", lambda *a, **kw: llm.Answer({**game(), "plays": game()["plays"][:4], "turns": 4}, "weak"))
     upload(web, text=transcript(g))
@@ -222,10 +222,10 @@ def test_reading_goes_on_next_to_a_rebuild(web, on, monkeypatch):  # noqa: F811
     t.start()
     assert seen.wait(5)
     upload(web)
-    for kind in ("fetch", "read"): v.Videos.step(on, kind)
+    for kind in ("fetch", "read", "check"): v.Videos.step(on, kind)
     rows = {r["id"][0]: r for r in web.get("/api/videos/list").json()}
     now = web.get("/api/videos").json()
-    assert rows["a"]["passed"] == 1 and rows["d"]["status"] == "working" and rows["d"]["stage"].startswith("Reading it again") and now["rebuilding"]["title"] == "Slow one"
+    assert rows["a"]["passed"] == 1 and rows["d"]["status"] == "working" and rows["d"]["stage"].startswith("Reading it again") and [w["title"] for w in now["work"] if w["kind"] == "rebuild"] == ["Slow one"]
     gate.set()
     t.join(5)
-    assert web.get("/api/videos").json()["rebuilding"] is None
+    assert web.get("/api/videos").json()["work"] == []

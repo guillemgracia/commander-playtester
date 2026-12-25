@@ -114,7 +114,7 @@ async function drawSettings() {
       h('p', {class: 'small wide'}, 'One key is enough, set in Portainer under the name shown here. With more, the app uses them from top to bottom and moves on when one has no free transcripts left. Don\'t add a payment method to these accounts, so they can\'t charge you.'),
       ...c.services.map(s => keyRow(c, s.key, s.label + ' key', ['Free: ' + s.free + '. ', link(s.site, 'Get a key')])))),
     h('section', {}, h('h3', {}, 'AI models'), h('div', {class: 'form'},
-      ...ai.gateway ? [h('p', {class: 'wide'}, `Your LLM gateway at ${ai.gateway} reads the transcripts, under the name "${ai.tasks[0].model}". Which model answers, and which one takes over at a limit, is set there. Games that did not pass are rebuilt under the name "reconstruction", or the same one while the gateway has no such rule. The deck chat still uses Claude.`), h('p', {class: 'small wide'}, fromStack('GATEWAY_URL'))] : [
+      ...ai.gateway ? [h('p', {class: 'wide'}, `Your LLM gateway at ${ai.gateway} reads the transcripts, under the name "${ai.tasks[0].model}" (or "transcripts", its old name). Which model answers, and which one takes over at a limit, is set there. Games that did not pass are rebuilt under the name "reconstruction", or the same one while the gateway has no such rule. The deck chat still uses Claude.`), h('p', {class: 'small wide'}, fromStack('GATEWAY_URL'))] : [
       ...ai.tasks.flatMap(t => pickers[t.id].rows),
       h('small', {class: 'wide ' + (ai.first.paid ? 'paid' : 'dim')}, (ai.first.paid ? 'Can cost money. ' : '') + ai.first.cost + (ai.first.until ? `. ${ai.first.why}, asked again ${when(ai.first.until)}` : '')),
       h('p', {class: 'small dim wide'}, 'Pick a long-context model for transcripts: a game is about 30,000 tokens to read and up to as many to write. The deck chat always uses Claude.'),
@@ -129,7 +129,7 @@ async function drawSettings() {
     h('section', {}, h('h3', {}, 'Checks'), h('div', {class: 'form'},
       input('min_plays', 'Fewest plays in a game', {type: 'number', min: 1, max: 500, required: true}),
       input('min_ok', 'Plays that must pass, in %', {type: 'number', min: 0, max: 100, required: true}, 'A game below this waits for your look.'),
-      input('rounds', 'Times the judge sends a game back', {type: 'number', min: 0, max: 5, required: true}, 'The judge checks each game from a video and tells the AI what breaks the rules or seems to be missing. Each time costs about one more reading. 0 turns it off.'),
+      input('parallel', 'Games at the same time', {type: 'number', min: 1, max: 10, required: true}, 'In each stage: AI reading, checking and rebuilding. More is faster until the AI reaches its limit per minute.'),
       input('rebuilds', 'Failed games to rebuild per day', {type: 'number', min: 0, max: 100, required: true}, 'A game that does not pass is read once more, in small parts, and Forge plays the result to find what is missing. It takes about 5 to 12 requests to the AI. 0 leaves it to the "Rebuild it" button.'))),
     h('section', {}, h('h3', {}, 'GitHub'), h('div', {class: 'form'},
       check('github_upload', 'Upload finished games'),

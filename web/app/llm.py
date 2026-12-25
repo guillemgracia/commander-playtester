@@ -5,7 +5,7 @@ started and the rest copied, which also covers programs on the person's own PC s
 
 When the model that reads the transcripts reaches its limit, the next one of the person's list takes over until the limit renews.
 
-With GATEWAY_URL none of that is used, except for Claude in the deck chat: the app asks the gateway for a purpose, such as "transcripts",
+With GATEWAY_URL none of that is used, except for Claude in the deck chat: the app asks the gateway for a purpose, such as "synthesis",
 and the gateway decides which model answers and which one takes over. It is Bifrost, and the Home Network project keeps its stack.
 """
 import asyncio
@@ -48,9 +48,10 @@ VENDORS = {     # formats: how to ask for JSON, best first
     "gateway": {"label": "The LLM gateway", "url": None, "site": None, "env": "GATEWAY_KEY", "cost": "The gateway decides which model answers, and what may cost money"},
 }
 GATEWAY = "gateway"
-TOKENS_A_MINUTE = 180_000      # to send at most. Google's free limit is 250,000 for some models, and what the gateway tries again counts too
+PACE = stack.number("LLM_TOKENS_MINUTE", 180_000, 1_000, 100_000_000)      # tokens a minute to send at most. Google's free limit is 250,000 for some models, and what the gateway tries again counts too
 SHORT_WAITS = (65, 300)        # seconds to wait after the first and the second limit or overload in a row
-PURPOSES = {"videos": "transcripts", "rebuild": "reconstruction"}      # what a task is called in the gateway
+PURPOSES = {"videos": "synthesis", "rebuild": "reconstruction"}      # what a task is called in the gateway
+FORMER = "transcripts"         # what "synthesis" was called until 2026-12-25. A gateway may still have only that rule
 CLAUDE_COST = "Counts toward your Claude plan. Paid per use with an API key"
 # Who takes over while the person has no list of their own: only models of the vendor in use that Google gives for free, each with its own daily limit
 NEXT = {"gemini": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]}
@@ -122,8 +123,8 @@ class LLM:
         self.on_change = []      # called after the settings change
         self.resting = {}        # (vendor, model) -> (until, why)
         self.free_at = 0         # when the gateway may be asked again
-        self.limited = 0         # how often in a row the gateway was at its limit or overloaded
-        self.using = {}          # task -> the model that is answering now. Two tasks may ask at the same time
+        self.limits = {}         # purpose -> (how often in a row the gateway was at its limit or overloaded, since when, until when)
+        self.using = {}          # thread -> the model that is answering it now
         self.pacing = threading.Lock()
         self.apply_claude()
 
@@ -276,7 +277,7 @@ class LLM:
             if time.time() < until:
                 stuck.append(Blocked(why, until))
                 continue
-            self.using[task] = who = _name(vendor, model)
+            self.using[threading.get_ident()] = who = _name(vendor, model)
             try: return self._ask(vendor, model, prompt, schema, system)
             except Blocked as e:
                 stuck.append(e)
@@ -287,29 +288,32 @@ class LLM:
                 if not stuck: raise
                 weak = e
                 log.warning("%s could not stand in: %s", who, e)
-            finally: self.using.pop(task, None)
+            finally: self.using.pop(threading.get_ident(), None)
         until = min((e.until or time.time() + 3600 for e in stuck if e.until or not weak), default=time.time() + 3600)
         if weak: raise Later(f"It waits for a better model, because the one that stood in failed: {weak}", until)
         raise Blocked("; ".join(dict.fromkeys(map(str, stuck))), until)
 
     def _through_gateway(self, task, prompt, schema, system):
         """Always asks for the purpose, because the gateway's rule with its stand-ins only applies to that name.
-        A purpose without a rule of its own gets the first one's."""
-        self.using[task] = "the LLM gateway"
-        purpose, first = PURPOSES.get(task, task), PURPOSES[next(iter(TASKS))]
+        A purpose without a rule of its own gets the one of "synthesis"."""
+        me, began, first = threading.get_ident(), time.time(), PURPOSES[next(iter(TASKS))]
+        self.using[me], purpose = "the LLM gateway", PURPOSES.get(task, task)
         try:
-            try: answer = self._ask(GATEWAY, purpose, prompt, schema, system)
-            except NoRule as e:
-                if purpose == first: raise Blocked(str(e)) from e
-                log.info('the gateway has no rule for "%s", so "%s" is asked', purpose, first)
-                answer = self._ask(GATEWAY, first, prompt, schema, system)
-            self.limited = 0
-            return answer
+            for name in dict.fromkeys((purpose, first, FORMER)):
+                try: answer = self._ask(GATEWAY, name, prompt, schema, system)
+                except NoRule: log.info('the gateway has no rule for "%s"', name)
+                else:
+                    self.limits.pop(purpose, None)
+                    return answer
+            raise Blocked(f'The LLM gateway has no rule for "{first}". Add a routing rule with that name to it')
         except Limit as e:      # a limit a minute or an overload is often over soon. What is still there after two short waits takes longer
-            wait = 3600 if e.daily or self.limited >= len(SHORT_WAITS) else max(SHORT_WAITS[self.limited], e.wait)
-            self.limited += 1
-            raise Blocked(str(e), time.time() + wait) from e
-        finally: self.using.pop(task, None)
+            with self.pacing:
+                n, since, until = self.limits.get(purpose, (0, 0, 0))
+                if began >= since or e.daily:       # requests that were on their way together meet the same limit, which counts once
+                    until = time.time() + (3600 if e.daily or n >= len(SHORT_WAITS) else max(SHORT_WAITS[n], e.wait))
+                    self.limits[purpose] = (n + 1, time.time(), until)
+            raise Blocked(str(e), until) from e
+        finally: self.using.pop(me, None)
 
     def _pace(self, gap):
         """Waits until the gateway may be asked again without running into a limit a minute, and books the time that this request uses up."""
@@ -401,7 +405,10 @@ class LLM:
                     raise
                 finally:
                     if vendor == GATEWAY:
-                        with self.pacing: self.free_at = max(self.free_at, time.time() + _gap(spent.get("input") or len(text) / 4)) if read else self.free_at - gap
+                        with self.pacing:
+                            if not read: self.free_at -= gap
+                            elif spent.get("input"): self.free_at += _gap(spent["input"]) - gap      # what it really took
+                            else: self.free_at = max(self.free_at, time.time() + gap)                 # it may have been tried several times
             usage = {k: usage.get(k, 0) + v for k, v in spent.items()}
             if spent.get("input") and spent["input"] < len(text) / 12:
                 raise Problem(f"{by or model} read only the beginning. Give it a longer context (in Ollama, set OLLAMA_CONTEXT_LENGTH) or choose another model")
@@ -466,7 +473,7 @@ class LLM:
 
 def _gap(tokens):
     """Seconds until the next request may follow one of this length."""
-    return min(60, 60 * tokens / TOKENS_A_MINUTE)
+    return min(60, 60 * tokens / PACE)
 
 
 def _name(vendor, model):

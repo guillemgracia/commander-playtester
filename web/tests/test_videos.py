@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -95,17 +96,21 @@ def vids(web, monkeypatch):
     monkeypatch.setattr(main.llm, "stack", {**dict.fromkeys(llm.SECRETS, ""), "anthropic_key": "k"})
     monkeypatch.setattr(main.agent, "env", {"ANTHROPIC_API_KEY": "k"})
     monkeypatch.setattr(v, "linked_decks", lambda text: all_decks())
+    monkeypatch.setattr(main.videos, "rebuilder", None)      # no Forge, except where a test brings its own
+    monkeypatch.setattr(main.videos, "slow", {})
     monkeypatch.setitem(v.DEFAULTS, "rebuilds", 0)       # test_reconstruct.py turns it on
     main.videos.resume()
     return main.videos
 
 
 def step(vids):
-    return v.Videos.step(vids)
+    """One piece of every kind of work, and then the checks of the game that was just read."""
+    busy = v.Videos.step(vids)
+    return v.Videos.step(vids, "check") or busy
 
 
 def answer(monkeypatch, game):
-    monkeypatch.setattr(main.llm, "ask", lambda _, prompt, *more, **kw: llm.Answer(fix() if "<findings>" in prompt else game, "test"))
+    monkeypatch.setattr(main.llm, "ask", lambda *_, **kw: llm.Answer(json.loads(json.dumps(game)), "test"))
 
 
 def upload(web, **kw):
@@ -281,7 +286,7 @@ def test_listing_goes_on_after_a_pause(web, vids, monkeypatch, services):
     vids.resting.clear()                                                  # hours later
     vids.state["fetch_until"] = 0
     calls.clear()
-    monkeypatch.setattr(main.llm, "ask", lambda *_: (_ for _ in ()).throw(llm.Blocked("no plan")))
+    monkeypatch.setattr(main.llm, "ask", lambda *_, **kw: (_ for _ in ()).throw(llm.Blocked("no plan")))
     while step(vids): pass
     assert [p.get("continuation") for u, p in calls if u.endswith("/channel/videos")] == ["1", "2"]
     assert transcripts(calls) == ["hhhhhhhhhhh", "fffffffffff", *reversed(IDS)]      # fetched although the AI cannot read them
@@ -361,7 +366,7 @@ def test_an_update_in_the_middle_of_a_game_loses_nothing(web, vids, monkeypatch,
 
     def cut_off(*_, **kw):
         view = web.get("/api/videos").json()
-        assert view["reading"]["id"] == "abcdefghijk" and view["minutes"] == 0
+        assert [(w["id"], w["minutes"]) for w in view["work"]] == [("abcdefghijk", 0)]
         raise KeyboardInterrupt
     monkeypatch.setattr(main.llm, "ask", cut_off)
     with pytest.raises(KeyboardInterrupt): step(vids)
@@ -369,7 +374,7 @@ def test_an_update_in_the_middle_of_a_game_loses_nothing(web, vids, monkeypatch,
     fresh = v.Videos(main.db, vids.matches.parent, main.llm)              # the new container
     fresh.stack = vids.stack
     answer(monkeypatch, game())
-    assert only(web)["status"] == "waiting" and v.Videos.step(fresh) and only(web)["status"] == "verified"
+    assert only(web)["status"] == "waiting" and v.Videos.step(fresh) and v.Videos.step(fresh, "check") and only(web)["status"] == "verified"
     assert not transcripts(calls)
     main.llm.on_change.remove(fresh.resume)
 
@@ -397,7 +402,6 @@ def test_claude_reads_the_transcript(web, vids, claude, monkeypatch):
     """Through the real Claude Code program, with a stand-in for Anthropic's servers."""
     g = game()
     monkeypatch.setattr(dk, "lookup_cards", lambda names: [info(n, colors="WUBRG") for n in names])
-    web.put("/api/videos/config", json={"rounds": 0})
     claude.SCRIPT[:] = [([{"type": "tool_use", "id": "toolu_1", "name": "StructuredOutput", "input": g}], "tool_use"), claude.text("done")]
     upload(web, text="@/etc/hostname " + GAME_TALK)
     assert step(vids) and only(web)["status"] == "verified", only(web)
@@ -413,62 +417,6 @@ def fix(**kw): return {"corrections": [], "commanders": [], "winner": "", "winne
 
 
 def one(action, number, evidence="", *plays): return {"action": action, "number": number, "evidence": evidence, "plays": list(plays)}
-
-
-def test_the_judge_sends_the_game_back(web, vids, monkeypatch):
-    g, asked = game(), []
-    g["plays"].insert(3, {**g["plays"][0], "turn": 3, "seat": "Prof", "action": "attack", "cards": ["Garth One-Eye"]})
-    commander = {**g["plays"][0], "turn": 3, "seat": "Prof", "action": "cast", "cards": ["Garth One-Eye"]}
-    invented = {**commander, "cards": ["Savannah"], "action": "land"}
-    replies = [g, fix(corrections=[one("insert", 3, "then Prof casts Garth one eye", commander), one("insert", 3, "he surely had a savannah there", invented)]), fix()]
-
-    def ask(task, prompt, schema, system="", prefer=None):
-        asked.append(prompt)
-        return llm.Answer(replies.pop(0), "test")
-    monkeypatch.setattr(main.llm, "ask", ask)
-    upload(web, text=GAME_TALK + "[12:01] Then, Prof casts\n[12:04] Garth one-eye. " + GAME_TALK)
-    assert step(vids)
-    saved = json.loads((vids.matches / "abcdefghijk.json").read_text())
-    assert "play 4: Prof attacks with Garth One-Eye, but no earlier play cast it" in asked[1] and "Garth one-eye" in asked[1]
-    cards = [(p["action"], p["cards"][0]) for p in saved["plays"]]
-    assert cards[2:5] == [("land", "Windswept Heath"), ("cast", "Garth One-Eye"), ("attack", "Garth One-Eye")] and ("land", "Savannah") not in cards
-    told = saved["check"]["judge"]
-    assert told["corrected"] == 1 and 1 <= told["rounds"] <= 2 and "the AI made 1 correction" in only(web)["note"]
-    assert not list(vids.drafts.iterdir())
-
-
-def test_the_judge_keeps_to_its_rounds(web, vids, monkeypatch):
-    calls = []
-
-    def ask(task, prompt, schema, system="", prefer=None):
-        calls.append(1)
-        if len(calls) == 1: return llm.Answer(game(), "test")
-        raise llm.Blocked("no allowance left")
-    monkeypatch.setattr(main.llm, "ask", ask)
-    web.put("/api/videos/config", json={"rounds": 0})
-    upload(web)
-    assert step(vids) and len(calls) == 1 and "judge" not in (only(web)["note"] or "")
-    web.put("/api/videos/config", json={"rounds": 2})
-    calls.clear()
-    web.post("/api/videos/abcdefghijk/retry")
-    assert step(vids) and only(web)["status"] == "verified" and (len(calls) == 1 or "no allowance left" in only(web)["note"])      # the first reading is kept
-
-
-def test_a_correction_goes_on_after_an_update(web, vids, monkeypatch):
-    g, calls = game(), []
-    g["plays"][3] = {**g["plays"][3], "action": "attack", "cards": ["Harabaz Druid"]}
-
-    def cut_off(task, prompt, schema, system="", prefer=None):
-        calls.append(prompt)
-        if len(calls) == 1: return llm.Answer(g, "test")
-        raise KeyboardInterrupt
-    monkeypatch.setattr(main.llm, "ask", cut_off)
-    upload(web)
-    with pytest.raises(KeyboardInterrupt): step(vids)
-    main.db.run("UPDATE videos SET status='waiting'")
-    monkeypatch.setattr(main.llm, "ask", lambda task, prompt, *_, **kw: calls.append(prompt) or llm.Answer(fix(), "test"))
-    assert step(vids) and only(web)["status"] == "verified"
-    assert all("<findings>" in p for p in calls[1:])                       # it was not read from the start again
 
 
 def test_corrections_need_proof():
@@ -596,20 +544,149 @@ def test_pause_and_stop(web, vids, monkeypatch, services):
 
 def test_a_stop_keeps_what_the_ai_has_done(web, vids, monkeypatch):
     asked = []
-    def ask(_, prompt, *more, **kw):
-        asked.append("<findings>" in prompt)
-        if len(asked) == 1: vids.hold("stopped")
-        return llm.Answer(fix() if asked[-1] else g, "test")
-    g = game()
-    g["plays"][4]["cards"] = ["Not A Card At All"]
+    def ask(*_, **kw):
+        asked.append(1)
+        vids.hold("stopped")
+        return llm.Answer(game(), "test")
     monkeypatch.setattr(main.llm, "ask", ask)
     upload(web)
     step(vids)
-    row = lambda: web.get("/api/videos/list").json()[0]["status"]
-    assert asked == [False] and row() == "waiting" and vids.read_today() == 0
+    assert asked == [1] and only(web)["status"] == "waiting" and only(web)["done"] == 2
     vids.hold("")
     step(vids)
-    assert asked == [False, True] and row() in ("verified", "review")      # it goes on with the corrections
+    assert asked == [1] and only(web)["status"] == "verified"      # it goes on with the checks, and the AI is not asked again
+
+
+class Forge:
+    """Stands in for the rebuilder. `wrong` is the share of the plays that it can't do, None when it can't say anything."""
+    def __init__(self, wrong): self.wrong, self.tries, self.kept = wrong, [], []
+    matches = property(lambda self: main.matches)
+    def adopt(self, path, tried): self.kept.append((path.stem, tried))
+
+    def trial(self, vid, record):
+        self.tries.append(vid)
+        n = len(record["plays"])
+        plays = [{"index": i, "state": "failed" if i < n * self.wrong else "played", "frame": i, "notes": ["Seat1 was not in the rebuilt game any more."] if i < n * self.wrong else []} for i in range(n)] if self.wrong is not None else []
+        return ({"seats": ["Jesse", "Gavin", "Prof"], "listed": [], "report": {"status": "ok", "plays": plays, "remarks": [], "guesses": {}, "corrections": {}}}, "replay", "record") if plays else None
+
+
+@pytest.mark.parametrize("wrong,passed", [(0, 1), (.08, 1), (.2, 0), (None, 1)])
+def test_forge_checks_the_game_without_an_ai(web, vids, monkeypatch, wrong, passed):
+    calls, forge = [], Forge(wrong)
+    monkeypatch.setattr(vids, "rebuilder", forge)
+    monkeypatch.setattr(main.llm, "ask", lambda *a, **kw: calls.append(1) or llm.Answer(game(), "test"))
+    upload(web)
+    step(vids)
+    record = json.loads(((vids.matches if passed else vids.review) / "abcdefghijk.json").read_text())
+    assert only(web)["passed"] == passed and len(calls) == len(forge.tries) == 1 and record["check"]["forge"]["checked"] == (wrong is not None)
+    assert ("Forge could not check it" in only(web)["note"]) == (wrong is None)                      # which says nothing about the game
+    assert ("Forge could not play 8 of 36 plays" in only(web)["note"]) == (not passed)
+    assert [i for i, _ in forge.kept] == (["abcdefghijk"] if passed and wrong is not None else [])   # so that Forge doesn't play it twice
+
+
+@pytest.mark.parametrize("ended,status", [(12, "ok"), (30, "ok"), (30, "timeout")])
+def test_a_rebuilt_game_that_ends_early_proves_nothing(web, vids, monkeypatch, ended, status):
+    forge = Forge(0)
+    (info, *more), = [forge.trial("x", game())]
+    info["report"]["status"] = status
+    for p in info["report"]["plays"][36 - ended:]: p.update(state="failed", notes=["The rebuilt game ended before it."])
+    forge.trial = lambda *_: (info, *more)
+    monkeypatch.setattr(vids, "rebuilder", forge)
+    answer(monkeypatch, game())
+    upload(web)
+    step(vids)
+    said = json.loads((vids.matches / "abcdefghijk.json").read_text())["check"]["forge"]
+    assert only(web)["passed"] == 1 and said["checked"] == (ended == 12) and (ended == 30 or (said["plays"], said["impossible"]) == (24, 0))
+
+
+def test_what_the_judge_refuses_does_not_need_forge(web, vids, monkeypatch):
+    monkeypatch.setattr(vids, "rebuilder", Forge(0))
+    answer(monkeypatch, {**game(), "winner": ""})
+    upload(web)
+    step(vids)
+    assert only(web)["status"] == "review" and not vids.rebuilder.tries
+
+
+def queue(vids, letters):
+    for n, i in enumerate(letters):
+        vids.add({"id": i * 11, "title": "Game " + i}, "waiting", added=n)
+        (vids.texts / f"{i * 11}.txt").write_text(GAME_TALK + i)
+
+
+def side_by_side(vids, kind, n):
+    out = []
+    threads = [threading.Thread(target=lambda: out.append(v.Videos.step(vids, kind))) for _ in range(n)]
+    for t in threads: t.start()
+    return threads, out
+
+
+def test_several_games_are_read_at_once(web, vids, monkeypatch):
+    queue(vids, "abcde")
+    vids.db.set_setting("videos", {"limit": 3})
+    together, seen = threading.Barrier(4), []
+
+    def ask(_, prompt, *more, **kw):
+        seen.append(prompt)
+        together.wait(5)      # goes on only when three are here at once
+        together.wait(5)
+        return llm.Answer(game(), "m")
+    monkeypatch.setattr(main.llm, "ask", ask)
+    threads, _ = side_by_side(vids, "read", 5)
+    together.wait(5)
+    now = web.get("/api/videos").json()
+    assert sorted(w["id"][0] for w in now["work"]) == ["a", "b", "c"] and {w["kind"] for w in now["work"]} == {"read"} and now["read_today"] == 3
+    together.wait(5)
+    for t in threads: t.join(5)
+    assert len(set(seen)) == len(seen) == 3 and web.get("/api/videos").json()["work"] == []      # the other two are over the number for today
+    threads, _ = side_by_side(vids, "check", 5)
+    for t in threads: t.join(5)
+    assert {r["id"][0]: r["status"] for r in vids.db.all("SELECT id, status FROM videos")} == {"a": "verified", "b": "verified", "c": "verified", "d": "waiting", "e": "waiting"}
+
+
+def test_one_slow_moment_counts_once(web, vids, monkeypatch):
+    queue(vids, "abcde")
+    together = threading.Barrier(3)
+
+    def ask(*_, **kw):
+        together.wait(5)
+        raise llm.Slow("gave no answer")
+    monkeypatch.setattr(main.llm, "ask", ask)
+    threads, out = side_by_side(vids, "read", 3)
+    for t in threads: t.join(5)
+    assert out == [True] * 3 and not vids.state["blocked"] and vids.read_today() == 0      # three that waited at the same time are one bad moment
+
+
+def test_another_answer_ends_a_pause(web, vids, monkeypatch):
+    queue(vids, "ab")
+    first, second = threading.Event(), threading.Event()
+
+    def ask(_, prompt, *more, **kw):
+        if GAME_TALK + "a" in prompt:
+            first.set()
+            second.wait(5)
+            return llm.Answer(game(), "m")
+        raise llm.Blocked("limit", time.time() + 99)
+    monkeypatch.setattr(main.llm, "ask", ask)
+    threads, _ = side_by_side(vids, "read", 1)
+    first.wait(5)
+    assert not v.Videos.step(vids, "read") and vids.state["blocked"] == "limit"
+    second.set()
+    threads[0].join(5)
+    assert not vids.state["blocked"] and vids.next_try is not None
+
+
+def test_only_so_many_threads_work(web, vids, monkeypatch):
+    ran = []
+    monkeypatch.setattr(vids, "step", lambda kind: ran.append(threading.current_thread().name))
+    monkeypatch.setattr(vids, "closing", False)
+    vids.db.set_setting("videos", {"parallel": 2})
+    threads = [threading.Thread(target=vids._loop, args=(f"read {i}",), name=f"read {i}") for i in range(1, 5)]
+    for t in threads: t.start()
+    time.sleep(.3)
+    vids.closing = True
+    vids.nudge()
+    for t in threads: t.join(5)
+    assert set(ran) == {"read 1", "read 2"}
 
 
 def test_an_update_waits_for_the_transcript(vids, monkeypatch):
@@ -617,7 +694,7 @@ def test_an_update_waits_for_the_transcript(vids, monkeypatch):
     monkeypatch.setattr(vids, "step", lambda kind: kind == "fetch" and (time.sleep(.3), done.append(1)) and True)
     monkeypatch.setattr(vids, "threads", {})
     monkeypatch.setattr(vids, "closing", False)
-    vids.start()
+    v.Videos.start(vids)
     time.sleep(.1)
     vids.close()
     assert done and not vids.threads["fetch"].is_alive()
@@ -634,7 +711,6 @@ def test_each_video_says_how_far_it_is(web, vids, monkeypatch):
     assert row()["passed"] == 0                                           # a big error
     web.post("/api/videos/abcdefghijk/retry")
     answer(monkeypatch, {**game(), "winner": ""})
-    vids.db.set_setting("videos", {"rounds": 0})
     step(vids)
     assert row()["status"] == "review" and row()["passed"] == 0 and "winner unclear" in row()["note"]
     web.post("/api/videos/abcdefghijk/accept")
@@ -700,24 +776,6 @@ def test_a_game_with_many_empty_turns_does_not_pass():
     assert check["problems"] == ["7 of 36 turns have no play"]
 
 
-def test_a_game_waits_for_its_corrections(web, vids, monkeypatch):
-    g = game()
-    g["plays"][4]["cards"] = ["Not A Card At All"]
-    asked = []
-    def ask(_, prompt, *more, **kw):
-        asked.append("<findings>" in prompt)
-        if len(asked) == 2: raise llm.Blocked("limit", time.time() + 99)
-        return llm.Answer(fix() if asked[-1] else g, "test")
-    monkeypatch.setattr(main.llm, "ask", ask)
-    upload(web)
-    step(vids)
-    row = lambda: web.get("/api/videos/list").json()[0]
-    assert row()["status"] == "waiting" and row()["done"] == 2 and web.get("/api/videos").json()["until"]
-    vids.resume()
-    step(vids)
-    assert asked == [False, True, True] and row()["done"] == 3
-
-
 def test_what_went_wrong_gets_a_second_chance_once(web, vids, monkeypatch):
     answer(monkeypatch, game())
     upload(web)
@@ -740,26 +798,13 @@ def test_what_went_wrong_gets_a_second_chance_once(web, vids, monkeypatch):
 
 def test_sure_games_are_read_first(web, vids, monkeypatch):
     seen = []
-    monkeypatch.setattr(main.llm, "ask", lambda _, prompt, *m: seen.append("Shuffle Up" in prompt) or llm.Answer({**game(), "is_commander_game": False}, "t"))
+    monkeypatch.setattr(main.llm, "ask", lambda _, prompt, *m, **kw: seen.append("Shuffle Up" in prompt) or llm.Answer({**game(), "is_commander_game": False}, "t"))
     for n, (i, t) in enumerate((("aaaaaaaaaaa", "EDH talk"), ("bbbbbbbbbbb", "Shuffle Up & Play 9"))):
         vids.add({"id": i, "title": t}, "waiting", added=n)
         (vids.texts / f"{i}.txt").write_text(GAME_TALK)
     step(vids)
     step(vids)
     assert seen == [True, False]
-
-
-def test_a_game_keeps_its_model_and_says_which(web, vids, monkeypatch):
-    g, wanted = game(), []
-    g["plays"][4]["cards"] = ["Not A Card At All"]
-
-    def ask(_, prompt, schema, system="", prefer=None):
-        wanted.append(prefer)
-        return llm.Answer(fix() if prefer else g, "gemini other" if prefer else "gemini big")
-    monkeypatch.setattr(main.llm, "ask", ask)
-    upload(web)
-    step(vids)
-    assert wanted[:2] == [None, "gemini big"] and "read by gemini big, corrected by gemini other" in only(web)["note"]
 
 
 def test_a_transcript_can_be_read(web, vids):

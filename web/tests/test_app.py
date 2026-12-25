@@ -26,6 +26,7 @@ LIST = "Commander\n1 Hylda of the Icy Crown\n\nDeck\n1x Sol Ring (C21) 263\n98 I
 @pytest.fixture(scope="module")
 def web():
     main.match_judge.start = main.rebuilder.start = lambda: None      # tests that need scores or rebuilt games ask for them
+    main.videos.start = lambda: setattr(main.videos, "closing", False)      # and the ones about videos do each step themselves
     with TestClient(main.app) as c:
         # every test file enters the app again, but the loops of the first time never stop: two runners would play each game twice
         main.runner.start = main.library.start = lambda: None

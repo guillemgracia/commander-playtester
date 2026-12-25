@@ -158,6 +158,7 @@ def deck(player, commander, listed, game, know):
 
 VERSION = 1             # a new number makes the app rebuild every game again
 TIMEOUT = 300           # seconds, for all attempts of one game together
+WAIT = 2 * 3600         # seconds until a trial is given up, because playtests may be in the queue before it
 
 
 class Rebuilder:
@@ -246,17 +247,25 @@ class Rebuilder:
             info["error"], info["report"] = r["error"], r.get("result")
 
     def trial(self, key, game):
-        """What Forge says about a game that isn't finished yet, or None when it can't say. Nothing is kept."""
-        gid, info = f"trial-{key}-{time.time_ns()}", {}
+        """(what Forge says about a game that isn't stored yet, its replay, its record), or None when it can't say."""
+        gid, info = f"trial-{key}-{time.time_ns()}", {"version": VERSION}
+        replay = record = None
         try:
             if not (self.engine.health() or {}).get("rebuilds"): return None
-            self.play(gid, self.prepare(game), info, limit=3 * TIMEOUT)
+            self.play(gid, self.prepare(game), info, limit=WAIT)
+            if not info["error"]: replay, record = self.engine.replay(gid), self.engine.rebuilt_record(gid)
         except (httpx.HTTPError, dk.DeckError, KeyError, TypeError, ValueError, AttributeError) as e:
             log.warning("Forge could not try %s: %s", key, e)
             info["error"] = repr(e)
         try: self.engine.cancel(gid)
         except httpx.HTTPError: pass
-        return None if info["error"] or not info.get("report") else info
+        if info["error"]: log.warning("Forge could not check %s: %s", key, info["error"])
+        return None if info["error"] or not info.get("report") else (info, replay, record)
+
+    def adopt(self, path, tried):
+        """Keeps what a trial gave as the rebuilt game, now that the game is stored, so that Forge doesn't play it twice."""
+        info, replay, record = tried
+        if replay: self.matches.keep_rebuilt(path.stem, {**info, "stamp": path.stat().st_mtime_ns}, replay, record)
 
     def wait(self, gid, limit=None):
         until = time.time() + (limit or float("inf"))

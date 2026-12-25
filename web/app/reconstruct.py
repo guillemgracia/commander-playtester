@@ -21,6 +21,10 @@ THIN = 0.4                  # plays per 1,000 characters. Good readings of real 
 MOST_UNSURE = 1 / 3         # of the plays. With more, the game is a guess
 ROUNDS = 2
 BASIC = {"Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes"}
+MOST_IMPOSSIBLE = 0.1       # of the plays that Forge can't play. 9 games that passed until 2026-12-25 had 0 to 9%, and 9 of 12 copies with a third of the casts removed, or a fifth of the plays given to another player, had more
+NOTES = 12                  # how many of those are kept with the game
+ENDED = "game ended before it"           # Forge's game was over by then, which says nothing about the play
+IMPOSSIBLE = re.compile(r"is missing from the list|something that is not in the list must have|was not on the table in|was not in the rebuilt game any more|had already lost")
 MISSING = re.compile(r"without paying mana|is missing from the list|was not (?:on the table|there)|came into play in the rebuilt|was not on the battlefield")
 
 PROMPT = """This video was read before, and that reading was not good enough. So now you read its transcript in parts, with care. \
@@ -32,7 +36,8 @@ also the small ones. A part of a game usually holds 20 to 40 plays. Don't summar
 - <table> is what the plays so far lead to. Lands and small cards may be missing from it. <last> holds the last plays, and <before> the \
 end of the previous part, whose plays are already written down: don't repeat them. A play that begins there and ends in <part> does belong to <part>.
 - turn goes on counting from the turn in <last>. Every player's turn is one turn, and the players take them in the order given.
-- <earlier> is the first reading. It leaves out much and has mistakes. Use it to recognize names, never as proof.
+- <earlier> is the first reading. It leaves out much and has mistakes. Use it to recognize names, never as proof. \
+<wrong> says what did not fit in it: look with special care where this part is about that.
 - evidence: 5 to 20 words copied exactly from <part> that show the play, with their spelling mistakes.
 - game says where this part stands: "none" when no Commander game is played in this video, "before" when the game hasn't begun by the end \
 of the part, "playing", or "over" when it ends in this part. Leave out what is played after the first game.
@@ -91,12 +96,12 @@ def brief(plays):
     return "\n".join(f"turn {p['turn']} {p['seat']} {p['action']} {', '.join(p['cards'])}: {p['text']}" for p in plays)
 
 
-def request(question, game, first, before, part, know, few=None):
+def request(question, game, first, before, part, know, wrong=(), few=None):
     """`question` has the rules, the title and the decklists, without the transcript."""
     names = [{"name": p["name"], "commander": p["commander"]} for p in game["players"]]
     seats = order(game if len(game["plays"]) > 8 or not first else first, know) if names else []
     return (f"{question}\n\n<players>{json.dumps(names, ensure_ascii=False) if names else ''}</players>\n<order>{', then '.join(seats)}</order>\n"
-            f"<earlier>\n{brief(first['plays']) if first else ''}\n</earlier>\n<table>\n{table(game, know) if game['plays'] else 'The game has not begun.'}\n</table>\n"
+            f"<earlier>\n{brief(first['plays']) if first else ''}\n</earlier>\n<wrong>\n{chr(10).join('- ' + w for w in wrong[:25])}\n</wrong>\n<table>\n{table(game, know) if game['plays'] else 'The game has not begun.'}\n</table>\n"
             f"<last>\n{brief(game['plays'][-8:])}\n</last>\n<before>\n{before}\n</before>\n<part>\n{part}\n</part>\n\n{PROMPT}" + (AGAIN.format(n=few) if few is not None else ""))
 
 
@@ -144,6 +149,24 @@ def forge_findings(report, game):
         said = " ".join(x for x in n["notes"] if n["failed"] or MISSING.search(x))
         if said: out.append({"play": n["play"], "worth": n["failed"], "text": f"Forge's rules engine played the list from the start and had trouble here: {said} An earlier play may be missing or wrong."})
     return sorted(out, key=lambda f: not f["worth"])[:30]
+
+
+def forge_verdict(info, record):
+    """Whether the game is correct for Forge: its rules engine has to manage nearly all plays with what the list holds. What Forge guesses or puts right
+    by itself doesn't count, because a video never tells everything: hands, targets, lands and mana that nobody mentioned, where a card went."""
+    told = summary(info, record)
+    wrong, late = {}, {n["play"] for n in told["notes"] if any(ENDED in x for x in n["notes"])}
+    for n in told["notes"]:
+        if n["play"] in late: continue
+        said = n["notes"] if n["failed"] else [x for x in n["notes"] if IMPOSSIBLE.search(x)]
+        if said: wrong.setdefault(n["play"], said)
+    total = told["plays"] - len(late)
+    if total < len(late): return {"checked": False}
+    out = {"checked": True, "plays": total, "impossible": len(wrong),
+           "notes": [f"turn {record['plays'][k]['turn']}, {record['plays'][k]['text']}: {' '.join(notes)}".strip(" :") for k, notes in list(wrong.items())[:NOTES]]}
+    if len(wrong) > total * MOST_IMPOSSIBLE:
+        out["problem"] = f"Forge could not play {len(wrong)} of {total} plays with what the list holds"
+    return out
 
 
 def known_cards(game):
