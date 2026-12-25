@@ -169,9 +169,25 @@ def lookup_cards(names):
     """Facts for cards by exact name. Unknown names are simply missing from the answer."""
     found, names = [], [n.replace('"', "") for n in dict.fromkeys(names)]
     for i in range(0, len(names), 15):
-        found += archidekt_search("(" + " or ".join(f'!"{n}"' for n in names[i:i + 15]) + ")")
+        some = names[i:i + 15]
+        found += archidekt_search(any_of(some))
         time.sleep(0.3)
+        # The search leaves out cards from joke sets and other extras, such as Grimlock, Dinobot Leader, although people play them
+        known = {f for c in found for f in faces(c["name"])}
+        if left := [n for n in some if not known & set(faces(n))]:
+            found += [c for c in archidekt_search(any_of(left) + " include:extras") if c["type"] != "Other" and "token" not in (c["layout"] or "").lower()
+                      and "Token" not in c["type_line"] and any(set(faces(n)) & set(faces(c["name"])) for n in left)]
+            time.sleep(0.3)
     return found
+
+
+def any_of(names):
+    return "(" + " or ".join(f'!"{n}"' for n in names) + ")"
+
+
+def faces(name):
+    """The names on a card, simplified so that spelling differences don't matter. Most cards have one."""
+    return [re.sub(r"[^a-z0-9 ]", "", f.lower()) for f in name.split(" // ")]
 
 
 def archidekt_collection(user_id, progress=lambda done, total: None):

@@ -197,7 +197,7 @@ class Rebuilder:
             return True
         if not info or info["version"] != VERSION or info.get("engine", 1) != int(health["rebuilds"]):
             return False
-        return not info["error"] or info.get("revision") == health.get("revision")      # a newer engine may manage it
+        return not info["error"] and (info.get("report") or {}).get("status") != "timeout" or info.get("revision") == health.get("revision")      # a newer engine may manage it
 
     def lists(self, game):
         """The decklists linked in the game. One that is gone is left out."""

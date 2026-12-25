@@ -80,6 +80,7 @@ def test_unclear_winner_needs_review():
     assert "winner unclear" in v.verify({**game(), "winner": ""}, all_decks())[0]["problems"]
 
 
+LOOKUP = dk.lookup_cards      # the real one, which offline() replaces
 GAME_TALK = "I untap, play a land and attack you with the creature. " * 400
 
 
@@ -605,6 +606,89 @@ def test_what_the_judge_refuses_does_not_need_forge(web, vids, monkeypatch):
     upload(web)
     step(vids)
     assert only(web)["status"] == "review" and not vids.rebuilder.tries
+
+
+GRIMLOCK = {**info("Grimlock, Dinobot Leader // Grimlock, Ferocious King", colors="WRG"), "layout": "transform", "legal": False}
+
+
+def test_a_commander_from_a_joke_set(web, vids, monkeypatch):
+    asked = []
+
+    def search(query, limit=None):
+        asked.append(query)
+        extras = [GRIMLOCK, {**GRIMLOCK, "name": "Grimlock, Dinobot Leader", "type": "Other"}] if "Grimlock" in query and "include:extras" in query else []
+        return extras + [info(n, colors="WUBRG") for n in DECKS if n in query and "extras" not in query]
+    monkeypatch.setattr(v.dk, "lookup_cards", LOOKUP)
+    monkeypatch.setattr(v.dk, "archidekt_search", search)
+    monkeypatch.setattr(v.dk.time, "sleep", lambda s: None)
+    assert [c["name"] for c in LOOKUP(["Grimlock, Ferocious King", "Garth One-Eye", "Nonsense"])] == ["Garth One-Eye", GRIMLOCK["name"]] and len(asked) == 2
+    g = game()
+    g["players"][2]["commander"] = ["Grimlock, Dinobot Leader"]
+    g["plays"][5].update(cards=["Grimlock, Dinobot Leader"])
+    monkeypatch.setattr(v, "linked_decks", lambda text: all_decks()[:2])
+    monkeypatch.setattr(main.videos, "check_again", lambda: None)
+    answer(monkeypatch, g)
+    upload(web)
+    step(vids)
+    note, score = only(web)["note"], only(web)["score"]
+    assert "commander not found" not in note and "not legal" not in note and score != 2
+
+
+def test_the_other_side_of_a_card():
+    lists = all_decks()
+    lists[0]["cards"] += [{**lists[0]["cards"][1], "name": n, "type": t, "layout": x} for n, t, x in (("Bonecrusher Giant // Stomp", "Creature", "adventure"), ("Malakir Rebirth // Malakir Mire", "Instant", "modal_dfc"))]
+    g = game()
+    g["plays"][0].update(cards=["Malakir Mire"])
+    g["plays"][3].update(cards=["Stomp"])
+    v.verify(g, lists)
+    assert "issues" not in g["plays"][0] and "issues" not in g["plays"][3]
+    assert [g["plays"][k]["changes"][0]["to"] for k in (0, 3)] == ["battlefield", "exile"]
+
+
+def test_better_checks_reach_old_games_without_an_ai(web, vids, monkeypatch):
+    answer(monkeypatch, {**game(), "winner": ""})
+    upload(web)
+    step(vids)
+    path = vids.review / "abcdefghijk.json"
+    record = json.loads(path.read_text())
+    record["check"]["rebuilt"] = {"parts": 3}
+    monkeypatch.setattr(main.llm, "ask", lambda *a, **kw: pytest.fail("asked the AI"))
+
+    def again():
+        vids.db.set_setting("videos_checks", 0)
+        vids.check_again()
+        vids.check_again()
+        assert only(web)["status"] == "waiting" and v.Videos.step(vids, "check")
+    before = only(web)["note"]
+    vids.write(path, record)
+    again()
+    assert only(web)["status"] == "review" and only(web)["note"] == before and json.loads(path.read_text())["made"] == record["made"]      # still not good
+    vids.write(path, {**record, "winner": "Prof"})
+    again()
+    now = json.loads((vids.matches / "abcdefghijk.json").read_text())
+    assert only(web)["passed"] == 1 and now["made"] == record["made"] and now["check"]["rebuilt"] == {"parts": 3}
+
+
+@pytest.mark.parametrize("wrong,passed", [(0, 1), (.2, 0)])
+def test_a_missing_check_by_forge_is_made_up_for(web, vids, monkeypatch, wrong, passed):
+    monkeypatch.setattr(vids, "rebuilder", Forge(None))
+    answer(monkeypatch, game())
+    upload(web)
+    step(vids)
+    path = vids.matches / "abcdefghijk.json"
+    stamp = path.stat().st_mtime_ns
+    info, *_ = Forge(wrong).trial("x", game())
+    assert v.UNCHECKED in only(web)["note"]
+    monkeypatch.setattr(vids, "settled", {})
+    kept = {**info, "error": None, "stamp": stamp}
+    monkeypatch.setattr(main.matches, "rebuilt", lambda key: {**kept, "report": {**kept["report"], "status": "timeout"}})
+    vids.settle()
+    assert v.UNCHECKED in only(web)["note"]                                # Forge saw only a part
+    monkeypatch.setattr(main.matches, "rebuilt", lambda key: kept)
+    vids.settle()
+    vids.settle()
+    assert only(web)["passed"] == passed and v.UNCHECKED not in only(web)["note"]
+    assert path.stat().st_mtime_ns == stamp if passed else not path.exists() and "Forge could not play 8 of 36" in only(web)["note"]
 
 
 def queue(vids, letters):

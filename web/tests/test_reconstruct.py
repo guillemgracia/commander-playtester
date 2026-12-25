@@ -183,6 +183,10 @@ def test_nearly_empty_games_go_back_in_the_queue(web, on, monkeypatch):  # noqa:
     upload(web, text=transcript(g))
     step(on)
     assert web.get("/api/videos").json()["nearly_empty"] == 1 and only(web)["status"] == "review"
+    half = on.halves / "abcdefghijk.json"
+    half.write_text("{}")
+    assert on.nearly_empty() == [] and web.post("/api/videos/nearly-empty") and half.exists() and only(web)["status"] == "review"      # half rebuilt: that work is kept
+    half.unlink()
     assert web.post("/api/videos/nearly-empty").status_code == 202
     assert only(web)["status"] == "waiting" and web.get("/api/videos").json()["nearly_empty"] == 0 and (on.texts / "abcdefghijk.txt").exists()
     monkeypatch.setattr(main.llm, "ask", lambda *a, **kw: llm.Answer(game(), "good"))

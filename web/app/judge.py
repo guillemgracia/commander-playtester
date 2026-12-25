@@ -273,7 +273,7 @@ class Case:
         for name in p["cards"][:1]:
             info = self.fact(name)
             wrong = set(info["colors"]) - identity
-            if not wrong and not info["legal"] and self.was_legal(info["name"]):
+            if not wrong and not info["legal"] and (self.was_legal(info["name"]) or self.agreed(info["name"])):
                 raise Unknown
             if not wrong and info["legal"]:
                 return None
@@ -287,6 +287,10 @@ class Case:
                         f"Its color identity goes beyond that of {' and '.join(self.commanders[p['seat']])}.")
             return 2, name, f"{name} is not legal in Commander", "The card is banned, or not allowed in the format."
         raise Unknown
+
+    def agreed(self, name):
+        """Whether it is a commander in this game. Everybody sees those before the start, so the table allowed it, such as one from a joke set."""
+        return any((self.know(c) or {}).get("name") == name for theirs in self.commanders.values() for c in theirs)
 
     def was_legal(self, name):
         """Whether a card that is banned today may have been legal when this game was played."""

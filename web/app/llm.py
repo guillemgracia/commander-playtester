@@ -304,6 +304,7 @@ class LLM:
                 except NoRule: log.info('the gateway has no rule for "%s"', name)
                 else:
                     self.limits.pop(purpose, None)
+                    log.info('"%s" was answered by %s after %.0f s', name, answer.model, time.time() - began)
                     return answer
             raise Blocked(f'The LLM gateway has no rule for "{first}". Add a routing rule with that name to it')
         except Limit as e:      # a limit a minute or an overload is often over soon. What is still there after two short waits takes longer
@@ -312,7 +313,11 @@ class LLM:
                 if began >= since or e.daily:       # requests that were on their way together meet the same limit, which counts once
                     until = time.time() + (3600 if e.daily or n >= len(SHORT_WAITS) else max(SHORT_WAITS[n], e.wait))
                     self.limits[purpose] = (n + 1, time.time(), until)
+            log.warning('"%s" is at a limit or overloaded, after %.0f s: %s', purpose, time.time() - began, e)
             raise Blocked(str(e), until) from e
+        except (Blocked, Problem) as e:
+            log.warning('"%s" gave no answer after %.0f s: %s', purpose, time.time() - began, e)
+            raise
         finally: self.using.pop(me, None)
 
     def _pace(self, gap):

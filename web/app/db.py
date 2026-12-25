@@ -209,7 +209,8 @@ class DB:
                                  [(i["name"], i["name"].split(" // ")[0], json.dumps(i)) for i in infos])
 
     def card(self, name):
-        row = self.one("SELECT info FROM cards WHERE name=?1 OR front=?1 ORDER BY name=?1 DESC LIMIT 1", name)
+        row = self.one("SELECT info FROM cards WHERE name=?1 OR front=?1 ORDER BY name=?1 DESC LIMIT 1", name) or \
+            self.one("SELECT info FROM cards WHERE name!=front AND substr(name, -length(?1) - 4)=' // '||?1 LIMIT 1", name)       # the other side of a card
         return json.loads(row["info"]) if row else None
 
     def owned(self, name):

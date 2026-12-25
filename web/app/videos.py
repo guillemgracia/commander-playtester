@@ -12,6 +12,7 @@ import html
 import io
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -418,11 +419,12 @@ def verify(game, decks, min_plays=30, min_ok=0.9):
     """Check the log against the decklists and the rules it must obey. Marks each play, returns the summary."""
     names = [p["name"] for p in game["players"]]
     by_seat = {p["name"]: match_deck(p, decks) for p in game["players"]}
-    held = {n: {plain(c["name"]) for c in d["cards"]} for n, d in by_seat.items() if d}
+    held = {n: {f for c in d["cards"] for f in dk.faces(c["name"])} for n, d in by_seat.items() if d}
     part = {n for n, d in by_seat.items() if d and sum(c["qty"] for c in d["cards"]) < 95}      # lists that somebody never finished prove little
     unlisted = {c for p in game["plays"] for c in p["cards"] if p["seat"] not in held or p["seat"] in part and plain(c) not in held[p["seat"]]} | \
                {c for p in game["players"] for c in p["commander"]}
-    real = {plain(c["name"]): c for c in dk.lookup_cards(sorted(unlisted))} if unlisted else {}
+    real = {f: c for c in dk.lookup_cards(sorted(unlisted)) for f in dk.faces(c["name"])} if unlisted else {}
+    for p in game["players"]: p["commander"] = [real[plain(c)]["name"] if plain(c) in real and plain(real[plain(c)]["name"]) != plain(c) else c for c in p["commander"]]      # its other side was named
     real_names(game, sorted(c for c in unlisted if c and plain(c) not in real), real)
     identity = {p["name"]: set("".join(real.get(plain(c), {}).get("colors", "") for c in p["commander"])) for p in game["players"]}
     problems, counts, last, out = [], {"ok": 0, "failed": 0}, 0, {}
@@ -439,7 +441,7 @@ def verify(game, decks, min_plays=30, min_ok=0.9):
             if card.endswith(" Token") or plain(card) in mine: continue
             close = difflib.get_close_matches(plain(card), mine, 1, 0.88)
             if close:
-                play["cards"][i] = fixed[card] = next(c["name"] for c in deck["cards"] if plain(c["name"]) == close[0])
+                play["cards"][i] = fixed[card] = next(f for c in deck["cards"] for f in [c["name"], *c["name"].split(" // ")] if plain(f) == close[0])
                 continue
             # Creatures get stolen and copied, so another player's card may attack.
             if play["action"] not in ("land", "cast") and any(plain(card) in cards for cards in held.values()): continue
@@ -450,7 +452,7 @@ def verify(game, decks, min_plays=30, min_ok=0.9):
             if not info: strangers.append(f"{card} is not a card")
             elif identity.get(play["seat"]) and not set(info["colors"]) <= identity[play["seat"]]:
                 strangers.append(f"{card} does not fit the commander's colors")
-        complete_changes(play, names, fixed, {**real, **({plain(c["name"]): c for c in deck["cards"]} if deck else {})})
+        complete_changes(play, names, fixed, {**real, **({f: c for c in deck["cards"] for f in dk.faces(c["name"])} if deck else {})})
         if issues or strangers: play["issues"] = issues + strangers
         # A creature that attacks can be a token, a copy or stolen, so a card from outside the deck only counts against lands and spells.
         if issues or strangers and play["action"] in ("land", "cast"): counts["failed"] += 1
@@ -494,8 +496,10 @@ def complete_changes(play, names, fixed, known):
         moved = {plain(c["card"]) for c in rows}
         for card in play["cards"]:
             if plain(card) not in moved:
-                brief = (known.get(plain(card)) or {}).get("type") in ("Instant", "Sorcery")
-                rows.insert(0, {"seat": play["seat"], "card": card, "count": 1, "from": "hand", "to": "graveyard" if brief else "battlefield",
+                info = known.get(plain(card)) or {}
+                to = "graveyard" if play["action"] == "cast" and info.get("type") in ("Instant", "Sorcery") else "battlefield"
+                if info.get("layout") == "adventure" and plain(info["name"]) != plain(card): to = "exile"      # the spell half of a creature
+                rows.insert(0, {"seat": play["seat"], "card": card, "count": 1, "from": "hand", "to": to,
                                 "token": False, "controller": ""})
     play["changes"] = rows
     play["life"] = [x for x in play.get("life") or [] if x["seat"] in names]
@@ -622,9 +626,13 @@ class Verdict:
         return self
 
 
+CHECKS = 1              # a new number has the games that did not pass checked again, without the AI
+UNCHECKED = "Forge could not check it"
+
+
 def said_by_forge(record):
     """For the note of a game that Forge could not check, although it should have."""
-    return ["Forge could not check it"] if (record["check"].get("forge") or {}).get("checked") is False else []
+    return [UNCHECKED] if (record["check"].get("forge") or {}).get("checked") is False else []
 
 
 class Stopped(Exception):
@@ -647,6 +655,7 @@ class Videos:
         self.halves = folder / "rebuilding"      # and the ones that are being read again in parts
         self.rebuilder = rebuilder       # has Forge try them
         self.work = {}                   # video -> what is done with it now: {"kind", "stage", "began", "thread"}. While a game is rebuilt its status stays as it was, so nothing is lost when that breaks off
+        self.settled = {}                # games whose missing check by Forge was made up for
         self.taking = threading.RLock()  # two threads must not take the same game
         self.checking = threading.Lock() # the card service is asked by one thread at a time
         for f in (self.matches, self.review, self.texts, self.drafts, self.halves):
@@ -670,6 +679,7 @@ class Videos:
             if not (self.texts / f"{r['id']}.txt").exists(): db.run("UPDATE videos SET status='listed', by_hand=1 WHERE id=?", r["id"])
         self.better_words()
         self.second_chance()
+        self.check_again()
         self.sort()
         llm.on_change.append(self.resume)
 
@@ -711,6 +721,48 @@ class Videos:
             self.save_draft(self.drafts / f"{r['id']}.json", {"game": self.as_game(old), "model": old["made"].partition(" with ")[2]})
             self.db.run("UPDATE videos SET status='waiting', note=NULL, uploaded=0 WHERE id=?", r["id"])
         self.db.set_setting("videos_again", 1)
+
+    def check_again(self):
+        """Once after the checks learned something: the games that didn't pass go through them again. No AI is asked."""
+        if self.db.get_setting("videos_checks", 0) >= CHECKS: return
+        for r in self.db.all("SELECT id, note FROM videos WHERE status='review'"):
+            path, draft = self.review / f"{r['id']}.json", self.drafts / f"{r['id']}.json"
+            if not path.exists() or draft.exists(): continue
+            old = json.loads(path.read_text(encoding="utf-8"))
+            self.save_draft(draft, {"game": self.as_game(old), "model": old["made"].partition(" with ")[2],
+                                    "old": {"made": old["made"], "note": r["note"], "check": {k: old["check"][k] for k in ("judge", "rebuilt") if k in old["check"]}}})
+            self.db.run("UPDATE videos SET status='waiting' WHERE id=?", r["id"])
+        self.db.set_setting("videos_checks", CHECKS)
+
+    def settle(self):
+        """Forge plays every game that passed once more after an update. This looks at what it said of the ones that it could not check before."""
+        if not self.rebuilder: return
+        for path in self.matches.glob("*.json"):
+            vid, info = path.stem, self.rebuilder.matches.rebuilt(path.stem)
+            if not info or info.get("error") or not info.get("report") or info["report"]["status"] == "timeout" or info.get("stamp") != path.stat().st_mtime_ns or self.settled.get(vid) == info["stamp"]: continue
+            with self.taking:
+                row = self.db.one("SELECT note FROM videos WHERE id=? AND status='verified'", vid)
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if not row or vid in self.work: continue
+                if (record["check"].get("forge") or {}).get("checked") or record["check"]["status"] == "accepted by hand":
+                    self.settled[vid] = info["stamp"]
+                    continue
+                try: said = reconstruct.forge_verdict(info, record)
+                except Exception:
+                    log.exception("what Forge said about %s can't be read", vid)
+                    continue
+                if not said["checked"]: continue
+                record["check"]["forge"] = said
+                note = "; ".join(x for x in (row["note"] or "").split("; ") if x != UNCHECKED)
+                if said.get("problem"):
+                    record["check"].update(status="needs review", problems=[*record["check"]["problems"], said["problem"]])
+                    self.write(self.review / path.name, record)
+                    path.unlink()
+                    self.db.run("UPDATE videos SET status='review', note=? WHERE id=?", "; ".join(filter(None, [said["problem"], note])), vid)
+                else:
+                    self.write(path, record)
+                    os.utime(path, ns=(info["stamp"], info["stamp"]))      # only the note on the check is new, so the rebuilt game still fits
+                    self.db.run("UPDATE videos SET note=? WHERE id=?", note, vid)
 
     @staticmethod
     def as_game(record):
@@ -1071,14 +1123,17 @@ class Videos:
         """The judge and Forge say whether the game is correct. No AI. Returns (status, note)."""
         c, vid = self.config(), video["id"]
         state = json.loads((self.drafts / f"{vid}.json").read_text(encoding="utf-8"))
+        old = state.get("old")      # what is known about a game that is only checked again
         with self.checking: decks = linked_decks(video["description"])
         try: now = self.weigh(video, state["game"], decks, c)
         except dk.DeckError as e: raise Later(f"The cards could not be looked up: {e}", time.time() + 600) from e
         if now[0][0] == 0: now = self.with_forge(vid, now)      # what the judge refuses needs no second opinion
         made = state["model"] + (f", corrected by {state['helper']}" if state.get("helper") else "")
-        now.record["made"] = f"{date.today()} with {made}"
+        now.record["made"] = old["made"] if old else f"{date.today()} with {made}"
+        if old: now.record["check"].update(old["check"])
         good = self.keep_game(vid, now.record, now.score, now.tried)
         (self.drafts / f"{vid}.json").unlink(missing_ok=True)
+        if old and not good: return "review", old["note"]
         return "verified" if good else "review", "; ".join([*now.record["check"]["problems"], *(f"the judge found a big error: {x}" for x in now.big), *said_by_forge(now.record), f"read by {made}"])
 
     def keep_game(self, vid, record, score, tried=None):
@@ -1182,7 +1237,7 @@ class Videos:
         old = json.loads(stored.read_text(encoding="utf-8")) if stored else None
         first = self.as_game(old) if old else None
         before = self.weigh(video, first, decks, c) if first else None
-        if before: before = before.refused(old["check"]["forge"]) if old["check"].get("forge") else self.with_forge(vid, before) if before[0][0] == 0 else before
+        if before: before = before.refused(old["check"]["forge"]) if (old["check"].get("forge") or {}).get("problem") else self.with_forge(vid, before) if before[0][0] == 0 else before
         if before and before[0][0] == 0 and not video["again"]:      # the checks know more by now, and it passes without the AI
             record = {**before.record, "made": old["made"]}
             for k in ("judge", "rebuilt"):
@@ -1347,16 +1402,19 @@ class Videos:
         self.resume()
 
     def nearly_empty(self):
-        """The doubtful games of which the AI wrote down next to nothing. That says more about the model than about the video."""
+        """The doubtful games of which the AI wrote down next to nothing. That says more about the model than about the video.
+        A game that is half rebuilt is left alone, because its parts have already cost requests."""
         most = self.config()["min_plays"] / 2
         rows = self.db.all("SELECT id, note FROM videos WHERE status='review' AND note LIKE 'only %'")
-        return [r["id"] for r in rows if (n := re.match(r"only (\d+) plays", r["note"])) and int(n[1]) < most and r["id"] not in self.work and (self.texts / f"{r['id']}.txt").exists()]
+        return [r["id"] for r in rows if (n := re.match(r"only (\d+) plays", r["note"])) and int(n[1]) < most and r["id"] not in self.work
+                and not (self.halves / f"{r['id']}.json").exists() and (self.texts / f"{r['id']}.txt").exists()]
 
     def read_empty(self):
-        """Puts them back in the queue, for instance after another model was chosen. Their transcripts are here, and the number per day still holds."""
+        """Puts them back in the queue, for instance after another model was chosen. Their transcripts are here. The person asked
+        for it, so the number per day doesn't hold, as when they press it for one game."""
         for vid in self.nearly_empty():
-            for folder in (self.review, self.drafts, self.halves): (folder / f"{vid}.json").unlink(missing_ok=True)
-            self.db.run("UPDATE videos SET status='waiting', note=NULL, again=NULL WHERE id=? AND status='review'", vid)
+            for folder in (self.review, self.drafts): (folder / f"{vid}.json").unlink(missing_ok=True)
+            self.db.run("UPDATE videos SET status='waiting', note=NULL, again=NULL, by_hand=1 WHERE id=? AND status='review'", vid)
         self.resume()
 
     def delete(self, vid, forget=False):
@@ -1430,6 +1488,7 @@ class Videos:
         """Does one piece of work, of this kind or of each. Returns whether there may be more."""
         c, busy = self.config(), False
         if kind in (None, "fetch"):
+            self.settle()
             self.upload_finished()
             busy = not self.held() and self.fetch_next(c)
             self.count_credits()
