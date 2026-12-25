@@ -99,6 +99,10 @@ class Spent(Exception):
         self.wait = wait
 
 
+class Refused(Spent):
+    """YouTube refused the service this video. That says nothing about whether it has a transcript."""
+
+
 SHORT = 600      # seconds until a service that was slow or out of order is asked again
 
 
@@ -267,10 +271,14 @@ class Apify:
             if r.get("text"):
                 return {"title": r.get("title"), "channel": r.get("channel"), "published": r.get("published_at"), "text": r["text"], "description": r.get("description")}
         if run["status"] != "SUCCEEDED": raise Spent(f"did not finish ({run['status'].lower()}{': ' + run['statusMessage'] if run.get('statusMessage') else ''})", SHORT)
-        why = json.dumps(self.get(f"key-value-stores/{run['defaultKeyValueStoreId']}/records/RUN_SUMMARY.json") or {})
+        summary = self.get(f"key-value-stores/{run['defaultKeyValueStoreId']}/records/RUN_SUMMARY.json") or {}
+        why = json.dumps(summary)
         log.warning("Apify has no transcript of %s: %s", vid, why[:1500])
+        errors = [e for e in summary.get("source_errors") or [] if isinstance(e, dict)]
+        said = "; ".join(dict.fromkeys(str(e.get("detail") or e.get("code") or "") for e in errors))[:200]
+        if re.search("SOURCE_UNAVAILABLE|LOGIN_REQUIRED|not a bot|BLOCKED|RATE_LIMIT", why): raise Refused(f"was refused by YouTube: {said or 'no detail given'}", SHORT)
         if re.search("NO_TRANSCRIPT|VIDEO_UNAVAILABLE", why): return None
-        raise Spent("gave no transcript and no reason", SHORT)
+        raise Spent(f"gave no transcript: {said}" if said else "gave no transcript and no reason", SHORT)
 
 
 # ContentAPI has by far the most to give, so it goes first and saves the others for what only they can do: listing channels, and a second opinion
@@ -617,6 +625,7 @@ class Videos:
         self.state = {"blocked": None, "until": 0, "fetch_blocked": None, "fetch_until": 0, "upload_error": None, "upload_after": 0, "again_blocked": None, "again_until": 0}
         self.resting = {}       # service -> (until, why)
         self.tired = {}         # service -> how often in a row it had to rest
+        self.refused = set()    # videos YouTube refused to a service: others go first, because it may be only these
         self.empty_handed = {}  # service -> how many videos in a row it had no transcript of
         self.stage = None       # what the AI does with it
         self.reading = None     # when the AI began with the current game
@@ -738,6 +747,7 @@ class Videos:
             if name in said or not self.usable(name): continue
             try: got = service(self.secret(name + "_key")).transcript(video["id"])
             except Spent as e:
+                if isinstance(e, Refused): self.refused.add(video["id"])
                 self.rest(name, e, e.wait)
                 continue
             if got and (got.get("text") or "").strip():
@@ -810,7 +820,7 @@ class Videos:
     # ----- adding videos
 
     def resume(self):
-        for x in (self.resting, self.tired, self.empty_handed, self.later, self.slow): x.clear()
+        for x in (self.resting, self.tired, self.empty_handed, self.refused, self.later, self.slow): x.clear()
         self.state.update(blocked=None, until=0, fetch_blocked=None, fetch_until=0, upload_error=None, upload_after=0, again_blocked=None, again_until=0)
         self.nudge()
 
@@ -918,10 +928,10 @@ class Videos:
         rows = self.db.all("SELECT * FROM videos WHERE status='listed'" + ("" if c["daily"] else " AND (manual=1 OR by_hand=1)"))
         rows = [r for r in rows if not usable or set(usable) - set((r["empty"] or "").split()) or (self.texts / f"{r['id']}.txt").exists()]
         own = [r for r in rows if r["manual"] or r["by_hand"]]
-        if own: return min(own, key=lambda r: (-r["manual"], r["added"]))
+        if own: return min(own, key=lambda r: (r["id"] in self.refused, -r["manual"], r["added"]))
         ready = [x["name"] for x in self.db.all("SELECT name FROM channels WHERE listed=1") if x["name"] in c["channels"]]
         got = {n: self.db.one("SELECT COUNT(*) n FROM videos WHERE source=? AND status NOT IN ('listed','aside')", n)["n"] for n in ready}
-        return min((r for r in rows if r["source"] in got), key=lambda r: (got[r["source"]], ready.index(r["source"]), not has_word(SERIES, r["title"]), r["place"]), default=None)
+        return min((r for r in rows if r["source"] in got), key=lambda r: (r["id"] in self.refused, got[r["source"]], ready.index(r["source"]), not has_word(SERIES, r["title"]), r["place"]), default=None)
 
     def pick(self, vid, wanted):
         """The person moves a video of a channel to the games, or away from them."""

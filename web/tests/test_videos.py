@@ -188,6 +188,8 @@ def service(url, params, pages, spent=()):
     if url.endswith("/credit-balance"): return Reply(200, {"success": True, "creditCount": 88})
     if url.endswith("/runs"): return Reply(201, {"data": {"id": "r", "status": "RUNNING"}})
     if "actor-runs/" in url: return Reply(200, {"data": {"id": "r", "status": "SUCCEEDED", "defaultDatasetId": "d", "defaultKeyValueStoreId": "k"}})
+    if url.endswith("RUN_SUMMARY.json") and "refused" in spent: return Reply(200, {"transcripts_delivered": 0, "source_errors": [
+        {"code": "SOURCE_UNAVAILABLE", "detail": "Video not playable (ANDROID: LOGIN_REQUIRED)"}]})
     if url.endswith("RUN_SUMMARY.json"): return Reply(200, {"failed": [{"error": "NO_TRANSCRIPT"}]})
     if "api.apify.com" in url: return Reply(200, [] if "nothing" in spent else [{"video_id": IDS[0], "title": "T", "channel": "C", "text": GAME_TALK, "description": "d"}])
     if url.endswith("/me"): return Reply(200, {"plan": "Free", "maxCredits": 100, "usedCredits": 30})
@@ -764,3 +766,18 @@ def test_a_transcript_can_be_read(web, vids):
     upload(web)
     assert web.get("/api/videos/abcdefghijk/transcript").json()["text"] == GAME_TALK.strip()
     assert web.get("/api/videos/bbbbbbbbbbb/transcript").status_code == 404
+
+
+def test_a_refusal_by_youtube_is_not_a_missing_transcript(web, vids, services):
+    calls, spent, _ = services
+    spent += ["nothing", "refused"]
+    vids.stack["apify_key"] = "k"
+    for i in IDS[:2]: upload(web, text="", link="https://youtu.be/" + i)
+    for _ in range(5):                                                    # hours apart
+        step(vids)
+        assert not vids.empty_handed and {x["status"] for x in web.get("/api/videos/list").json()} == {"listed"}
+        said = web.get("/api/videos").json()["services"][0]["why"]
+        vids.resting.clear()
+        vids.state["fetch_until"] = 0
+    assert said == "Apify was refused by YouTube: Video not playable (ANDROID: LOGIN_REQUIRED)" and vids.refused == set(IDS[:2])
+    assert not main.db.one("SELECT 1 FROM videos WHERE COALESCE(empty,'')!=''")
