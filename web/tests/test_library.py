@@ -117,7 +117,7 @@ def test_record_that_is_late(web, lib, monkeypatch):  # noqa: F811
 def test_judge_scores(web, lib):  # noqa: F811
     main.db.con.execute("CREATE TABLE IF NOT EXISTS judgements(match_id TEXT PRIMARY KEY, stamp TEXT NOT NULL, score INTEGER NOT NULL,"
                         " model TEXT NOT NULL, created REAL NOT NULL, review TEXT NOT NULL)")
-    run = play(web, "Judged", 3)
+    run = play(web, "Judged", 3, seed=1)         # with this seed no game is cut off, and those never count as training
     games = [g["id"] for g in run["game_list"]]
 
     def judged(match_id, score, created):

@@ -28,7 +28,7 @@ class Sync:
     def __init__(self, db, hour=4, given=""):
         self.db, self.hour, self.given = db, hour, stack.words(given)      # given: users the stack names
         self.lock, self.reading, self.editing = threading.Lock(), threading.Lock(), threading.RLock()
-        self.again, self.failures = False, 0
+        self.again, self.failures, self.failed = False, 0, {}       # failed: user -> when their collection last could not be read
         self.state = {"running": False, "error": None, "finished": db.get_setting("last_sync")}
         self.collection = {"running": False, "user": None, "error": None, "done": 0, "total": 0}
 
@@ -234,12 +234,15 @@ class Sync:
     # ----- collections
 
     def sync_collection(self, force=()):
-        """Reads the collections that are switched on: the ones in force now, the others at most twice a day."""
+        """Reads the collections that are switched on: the ones in force now, the others at most twice a day. One that failed
+        while this call waited its turn is left to the retries, which have their own pauses."""
+        asked = time.monotonic()
         force, tried = {n.lower() for n in force}, set()
         with self.reading:
             while True:
                 u = next((u for u in self.users() if u["collection"] and u["name"].lower() not in tried
-                          and (u["name"].lower() in force or time.time() - (u["collected"] or 0) > STALE)), None)
+                          and (u["name"].lower() in force or time.time() - (u["collected"] or 0) > STALE
+                               and self.failed.get(u["name"].lower(), 0) <= asked)), None)
                 if not u:
                     break
                 tried.add(u["name"].lower())
@@ -277,6 +280,8 @@ class Sync:
         finally:
             c.update(running=False, error=error)
             self.edit(name, lambda x: x.update(collection_error=error))
+            if error:
+                self.failed[name.lower()] = time.monotonic()
 
     def use_collection(self, name, on):
         self.edit(name, lambda u: u.update(collection=on, collected=None, collection_error=None))

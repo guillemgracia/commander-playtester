@@ -27,6 +27,7 @@ LIST = "Commander\n1 Hylda of the Icy Crown\n\nDeck\n1x Sol Ring (C21) 263\n98 I
 def web():
     main.match_judge.start = main.rebuilder.start = lambda: None      # tests that need scores or rebuilt games ask for them
     main.videos.start = lambda: setattr(main.videos, "closing", False)      # and the ones about videos do each step themselves
+    main.sync.start = lambda: None      # the daily sync would ask the real Archidekt, or run into a test with the pauses taken out
     with TestClient(main.app) as c:
         # every test file enters the app again, but the loops of the first time never stop: two runners would play each game twice
         main.runner.start = main.library.start = lambda: None
@@ -75,6 +76,7 @@ def test_archidekt_categories():
 
 
 def test_sync_filters_strangers_and_archives(monkeypatch):
+    monkeypatch.setattr(main.sync, "sync_collection", lambda: None)      # every sync starts it in the background, where it outlives this test
     main.db.set_setting("username", "me")
     pages = {"list": [{"id": 1, "updatedAt": "a", "deckFormat": 3, "owner": {"username": "Me"}},
                       {"id": 2, "updatedAt": "a", "deckFormat": 3, "owner": {"username": "stranger"}},
@@ -307,6 +309,14 @@ def entry(i, owner, **kw):
     return {"id": i, "name": f"D{i}", "updatedAt": "a", "deckFormat": 3, "owner": {"username": owner, "id": 9}, **kw}
 
 
+def collections_read():
+    """Waits for the collections that earlier steps still read in the background, or they would run on into the next test."""
+    until = time.time() + 20
+    while main.sync.lock.locked() or any(n in t.name for t in threading.enumerate() for n in ("(sync)", "(sync_collection)")):
+        assert time.time() < until
+        time.sleep(.01)
+
+
 def test_archidekt_users(web, monkeypatch):
     lists = {"me": [entry(4, "me")], "ana": [entry(21, "Ana"), entry(22, "Ana"), entry(23, "Ana")]}
     pages = []
@@ -372,6 +382,7 @@ def test_archidekt_users(web, monkeypatch):
     assert "ARCHIDEKT_USERS" in web.delete(path).json()["detail"]
     monkeypatch.setattr(main.sync, "given", [])
     assert web.delete(path).status_code == 200
+    collections_read()
 
 
 def test_collection_failure_is_kept_and_tried_again(web, monkeypatch):
@@ -390,6 +401,46 @@ def test_collection_failure_is_kept_and_tried_again(web, monkeypatch):
     monkeypatch.setattr(dk, "archidekt_collection", lambda i, p: ({"Opt": 1}, []))
     main.sync.sync_collection()
     assert web.get("/api/archidekt/users").json()[0]["collection_error"] is None and main.db.owned("Opt") == 1
+
+
+def test_a_failed_collection_is_not_read_twice_in_a_row(tmp_path, monkeypatch):
+    from app.db import DB
+    from app.sync import Sync, new_user
+    db, calls, timers = DB(str(tmp_path / "t.db")), [], []
+    db.set_setting("users", [new_user("me", 5, True)])
+    sync, reading, go_on = Sync(db), threading.Event(), threading.Event()
+
+    def broken(user_id, progress):
+        calls.append(user_id)
+        reading.set()
+        assert go_on.wait(10)
+        raise dk.DeckError("Archidekt is down")
+    monkeypatch.setattr(dk, "archidekt_collection", broken)
+    monkeypatch.setattr("app.sync.threading.Timer", lambda s, f: timers.append(s) or threading.Thread(target=lambda: None))
+    waiting = threading.Event()
+
+    class Turn:         # tells when the second call has come as far as waiting for the first
+        lock = sync.reading
+
+        def __enter__(self):
+            if reading.is_set():
+                waiting.set()
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+    sync.reading = Turn()
+    both = [threading.Thread(target=sync.sync_collection) for _ in range(2)]
+    both[0].start()
+    assert reading.wait(10)
+    both[1].start()
+    assert waiting.wait(10)
+    go_on.set()
+    for t in both:
+        t.join(10)
+    assert calls == [5] and timers == [300]
+    sync.sync_collection()          # asked for afterwards, so it is read
+    assert calls == [5, 5] and timers == [300, 1800]
 
 
 def test_old_database_keeps_its_collection(tmp_path):
