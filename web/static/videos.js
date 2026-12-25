@@ -20,6 +20,7 @@ function videoRow(x, v) {
   return h('li', {class: ['waiting', 'listed'].includes(x.status) && !x.mine ? 'pending' : ''}, x.url ? link(x.url, x.title || x.id) : h('strong', {}, x.title || x.id), ['waiting', 'listed'].includes(x.status) && !x.mine && h('button', {class: 'link small', onclick: go('leave')}, 'Leave out'), steps(x, v), said && h('span', {class: 'small dim wide'}, said),
     idle && (x.mine || !['waiting', 'listed'].includes(x.status)) && h('div', {class: 'row'}, x.status === 'verified' && h('a', {href: '#/match/' + encodeURIComponent('video:' + x.id)}, 'Watch'),
       x.status === 'review' && h('button', {class: 'link', onclick: go('accept')}, 'Use it anyway'),
+      x.done > 0 && (x.status === 'failed' || x.passed === 0) && (x.again === 'asked' ? h('span', {class: 'small dim'}, 'Rebuilding comes next') : h('button', {class: 'link', title: 'The AI reads the transcript in parts, then the judge and Forge look for what is missing', onclick: go('again')}, 'Rebuild it')),
       !['waiting', 'listed'].includes(x.status) && h('button', {class: 'link', onclick: again}, x.done || x.status !== 'failed' ? 'Read again' : 'Try again'),
       x.mine && h('button', {class: 'link', onclick: () => ask(`Remove ${x.title || x.id} from this app?`, 'Remove', () => api('/videos/' + x.id, 'DELETE'))}, 'Remove')));
 }
@@ -91,7 +92,8 @@ function nowBox(v) {
   return h('div', {class: 'nowbox'}, h('strong', {role: 'status'}, title), h('div', {class: 'row'},
       v.hold || off ? !(off && !v.hold && v.daily_fixed) && h('button', {onclick: set('')}, v.hold === 'paused' ? 'Resume' : 'Start') : h('button', {onclick: set('paused')}, 'Pause'),
       v.hold !== 'stopped' && !(off && !v.hold) && h('button', {class: 'quiet', onclick: set('stopped')}, 'Stop')),
-    h('dl', {}, h('dt', {}, 'Transcripts'), h('dd', {}, fetch), h('dt', {}, 'AI'), h('dd', {}, ai, h('small', {class: 'dim'}, ` Read today: ${v.read_today} of ${v.limit}`))),
+    h('dl', {}, h('dt', {}, 'Transcripts'), h('dd', {}, fetch), h('dt', {}, 'AI'), h('dd', {}, ai, h('small', {class: 'dim'}, ` Read today: ${v.read_today} of ${v.limit}. Rebuilt: ${v.rebuilt_today} of ${v.rebuilds}`, v.again_blocked && h('span', {class: 'wide'}, ` · Rebuilding waits: ${v.again_blocked}. Tries again ${when(v.again_until)}.`)))),
+    v.nearly_empty > 0 && h('div', {class: 'row small'}, h('span', {}, `${many(v.nearly_empty, 'game')} came back nearly empty from the AI.`), h('button', {class: 'link', onclick: () => ask(`Read ${many(v.nearly_empty, 'nearly empty game')} again from the start? Choose a better AI model first, or the result may be the same. Their transcripts are here, so none is paid for again.`, 'Read again', () => api('/videos/nearly-empty', 'POST'))}, 'Read again')),
     h('p', {class: 'small dim'}, v.hold === 'paused' ? 'The AI and the judge go on with the transcripts that are here. Stop rests them too.' : v.hold === 'stopped' ? 'It stays stopped, also after an update, until you press Start.' : ''));
 }
 

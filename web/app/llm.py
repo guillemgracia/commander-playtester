@@ -29,7 +29,7 @@ from .agent import MODELS, PROBLEMS, credentials, limit_reached
 log = logging.getLogger("llm")
 
 # what the models are used for. A task without a choice of its own follows the first one
-TASKS = {"videos": "Reads the transcripts"}
+TASKS = {"videos": "Reads the transcripts", "rebuild": "Rebuilds the games that did not pass"}
 CLAUDE = "claude"
 VENDORS = {     # formats: how to ask for JSON, best first
     "openai": {"label": "OpenAI", "url": "https://api.openai.com/v1", "site": "https://platform.openai.com/api-keys", "env": "OPENAI_API_KEY",
@@ -49,7 +49,7 @@ VENDORS = {     # formats: how to ask for JSON, best first
 GATEWAY = "gateway"
 TOKENS_A_MINUTE = 180_000      # to send at most. Google's free limit is 250,000 for some models, and what the gateway tries again counts too
 SHORT_WAITS = (65, 300)        # seconds to wait after the first and the second limit or overload in a row
-PURPOSES = {"videos": "transcripts"}      # what a task is called in the gateway
+PURPOSES = {"videos": "transcripts", "rebuild": "reconstruction"}      # what a task is called in the gateway
 CLAUDE_COST = "Counts toward your Claude plan. Paid per use with an API key"
 # Who takes over while the person has no list of their own: only models of the vendor in use that Google gives for free, each with its own daily limit
 NEXT = {"gemini": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]}
@@ -71,6 +71,10 @@ class Blocked(Problem):
     def __init__(self, text, until=None):
         super().__init__(text)
         self.until = until
+
+
+class NoRule(Blocked):
+    """The gateway doesn't know the name of this purpose."""
 
 
 class Limit(Blocked):
@@ -167,8 +171,9 @@ class LLM:
         return [r for r in rows if (r["vendor"], r["model"]) != first]
 
     def chain(self, task):
-        rows = self.after() if task == next(iter(TASKS)) else []
-        return list(dict.fromkeys([self.choice(task), *((r["vendor"], r["model"]) for r in rows)]))
+        """The model of the task, and then those of the first one, which take over."""
+        rows = self.after()
+        return list(dict.fromkeys([self.choice(task), self.choice(next(iter(TASKS))), *((r["vendor"], r["model"]) for r in rows)]))
 
     def cost(self, vendor, model):
         """(whether it can cost money, in words)"""
@@ -279,10 +284,17 @@ class LLM:
         raise Blocked("; ".join(dict.fromkeys(map(str, stuck))), until)
 
     def _through_gateway(self, task, prompt, schema, system):
-        """Always asks for the purpose, because the gateway's rule with its stand-ins only applies to that name."""
-        self.using = "the LLM gateway"
+        """Always asks for the purpose, because the gateway's rule with its stand-ins only applies to that name.
+        A purpose without a rule of its own gets the first one's."""
+        self.using, free_at = "the LLM gateway", self.free_at
+        purpose, first = PURPOSES.get(task, task), PURPOSES[next(iter(TASKS))]
         try:
-            answer = self._ask(GATEWAY, PURPOSES.get(task, task), prompt, schema, system)
+            try: answer = self._ask(GATEWAY, purpose, prompt, schema, system)
+            except NoRule as e:
+                if purpose == first: raise Blocked(str(e)) from e
+                log.info('the gateway has no rule for "%s", so "%s" is asked', purpose, first)
+                self.free_at = free_at      # no model has read it
+                answer = self._ask(GATEWAY, first, prompt, schema, system)
             self.limited = 0
             return answer
         except Limit as e:      # a limit a minute or an overload is often over soon. What is still there after two short waits takes longer
@@ -503,7 +515,7 @@ def _gateway_failure(code, text, url, name):
         daily, after = re.search(r"per.?day|daily", said, re.I), (data.get("extra_fields") or {}).get("retry_after_ms") or 0
         return Limit(f"The models of the LLM gateway have reached their limit: {said.splitlines()[0]}", bool(daily), after / 1000)
     if kind == "upstream_credentials_exhausted": return Blocked(f"A key inside the LLM gateway is not accepted or has no credit left: {said}")
-    if "auto resolve a provider" in said: return Blocked(f'The LLM gateway has no rule for "{name}". Add a routing rule with that name to it')
+    if "auto resolve a provider" in said: return NoRule(f'The LLM gateway has no rule for "{name}". Add a routing rule with that name to it')
     if kind == "no_key_supports_model" or "no keys found" in said or "config for provider" in said or code == 404: return Blocked(f"The LLM gateway does not have the model of its rule: {said}")
     if code >= 500: return Limit(f"The LLM gateway got no answer from its models: {said}")
     return _failure("The LLM gateway", code, text)

@@ -12,6 +12,7 @@ import math
 import re
 import threading
 import time
+from datetime import date, timedelta
 from collections import Counter, defaultdict
 
 from fastapi import APIRouter, HTTPException
@@ -20,7 +21,7 @@ from . import decks as dk
 
 log = logging.getLogger("judge")
 
-RULES = "rules 1"       # kept with each score. A new number makes the app judge every match again
+RULES = "rules 2"       # kept with each score. A new number makes the app judge every match again
 ENGINES = {"forge": "Forge", "mage": "XMage"}
 CHECKS = {              # what is checked, in the order it is shown
     "land": "One land per turn",
@@ -45,6 +46,13 @@ SURVIVES = re.compile(r"can't lose|don't lose|doesn't lose|life total can't|inst
 FOR_ALL = re.compile(r"\b(?:each|any|all|another|other|target|that|chosen) (?:player|opponent|creature|spell|land)|\bplayers\b|\bopponents? (?:may|can)|"
                      r"^(?:Creatures|Spells|\w+ (?:creatures|spells)) (?:have|cost)", re.I | re.M)
 MANA_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+
+
+# When cards were banned in Commander since YouTube shows games of it. A card that is banned today may have been legal in the video.
+BANNED = {"Prophet of Kruphix": "2016-01-18", "Leovold, Emissary of Trest": "2017-04-24", "Iona, Shield of Emeria": "2019-07-08", "Paradox Engine": "2019-07-08",
+          "Flash": "2020-04-20", "Hullbreacher": "2021-07-12", "Golos, Tireless Pilgrim": "2021-09-13", "Primeval Titan": "2012-09-20", "Sundering Titan": "2012-06-20",
+          "Dockside Extortionist": "2024-09-23", "Jeweled Lotus": "2024-09-23", "Mana Crypt": "2024-09-23", "Nadu, Winged Wisdom": "2024-09-23"}
+LATER = timedelta(days=180)      # a video can come out long after the game
 
 
 class Unknown(Exception):
@@ -265,6 +273,8 @@ class Case:
         for name in p["cards"][:1]:
             info = self.fact(name)
             wrong = set(info["colors"]) - identity
+            if not wrong and not info["legal"] and self.was_legal(info["name"]):
+                raise Unknown
             if not wrong and info["legal"]:
                 return None
             # it may be someone else's card
@@ -277,6 +287,11 @@ class Case:
                         f"Its color identity goes beyond that of {' and '.join(self.commanders[p['seat']])}.")
             return 2, name, f"{name} is not legal in Commander", "The card is banned, or not allowed in the format."
         raise Unknown
+
+    def was_legal(self, name):
+        """Whether a card that is banned today may have been legal when this game was played."""
+        since, shown = BANNED.get(name), (self.game["tags"].get("source") or {}).get("published")
+        return bool(since) and (not shown or date.fromisoformat(shown[:10]) < date.fromisoformat(since) + LATER)
 
     # ----- the whole game
 

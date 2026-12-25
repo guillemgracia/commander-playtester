@@ -27,6 +27,7 @@ services:
       VIDEO_MIN_PLAYS: ${VIDEO_MIN_PLAYS:-}      # fewest plays in a game
       VIDEO_MIN_OK: ${VIDEO_MIN_OK:-}            # plays that must pass the checks, in %
       VIDEO_ROUNDS: ${VIDEO_ROUNDS:-}            # how often the judge may send a game back to the AI, 0 to 5
+      VIDEO_REBUILDS: ${VIDEO_REBUILDS:-}        # games that did not pass and are read again in parts, per day, 0 to 100
       GATEWAY_URL: ${GATEWAY_URL:-}              # your own LLM gateway, such as http://192.168.1.20:8090. It then picks the model, and the next four are not used
       LLM_VENDOR: ${LLM_VENDOR:-}                # reads the transcripts: claude, openai, gemini, openrouter, deepseek, mistral or custom
       LLM_MODEL: ${LLM_MODEL:-}                  # the vendor's name for the model

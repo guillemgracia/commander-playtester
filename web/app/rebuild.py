@@ -213,17 +213,10 @@ class Rebuilder:
         info = {"version": VERSION, "stamp": stamp, "error": None}
         replay = record = None
         try:
-            names = judge.card_names(game)
-            if missing := [n for n in names if not self.matches.db.card(n)]:
-                self.matches.look_up(missing)
-            body = plan(game, self.lists(game), self.matches.db.card)
+            body = self.prepare(game)
             gid = f"video-{path.stem}-{stamp}"
-            info["seats"] = [s["name"] for s in body["seats"]]
-            info["listed"] = [s["name"] for s in body["seats"] if s["listed"]]
-            info["error"] = self.engine.rebuild(gid, {"seed": 1, "timeout_s": TIMEOUT, **body})
-            if not info["error"]:
-                r = self.wait(gid)
-                info["error"], info["report"] = r["error"], r.get("result")
+            self.play(gid, body, info)
+            if "report" in info:
                 if not info["error"]:
                     replay, record = self.engine.replay(gid), self.engine.rebuilt_record(gid)
                     if not replay:
@@ -234,8 +227,37 @@ class Rebuilder:
             info["error"] = repr(e)
         self.matches.keep_rebuilt(path.stem, info, replay, record)
 
-    def wait(self, gid):
+    def prepare(self, game):
+        if missing := [n for n in judge.card_names(game) if not self.matches.db.card(n)]:
+            self.matches.look_up(missing)
+        return plan(game, self.lists(game), self.matches.db.card)
+
+    def play(self, gid, body, info, limit=None):
+        """Has Forge play it and puts what came of it in `info`."""
+        info["seats"] = [s["name"] for s in body["seats"]]
+        info["listed"] = [s["name"] for s in body["seats"] if s["listed"]]
+        info["error"] = self.engine.rebuild(gid, {"seed": 1, "timeout_s": TIMEOUT, **body})
+        if not info["error"]:
+            r = self.wait(gid, limit)
+            info["error"], info["report"] = r["error"], r.get("result")
+
+    def trial(self, key, game):
+        """What Forge says about a game that isn't finished yet, or None when it can't say. Nothing is kept."""
+        gid, info = f"trial-{key}-{time.time_ns()}", {}
+        try:
+            if not (self.engine.health() or {}).get("rebuilds"): return None
+            self.play(gid, self.prepare(game), info, limit=3 * TIMEOUT)
+        except (httpx.HTTPError, dk.DeckError, KeyError, TypeError, ValueError, AttributeError) as e:
+            log.warning("Forge could not try %s: %s", key, e)
+            info["error"] = repr(e)
+        try: self.engine.cancel(gid)
+        except httpx.HTTPError: pass
+        return None if info["error"] or not info.get("report") else info
+
+    def wait(self, gid, limit=None):
+        until = time.time() + (limit or float("inf"))
         while True:
+            if time.time() > until: raise dk.DeckError("the engine is busy")
             r = self.engine.get(gid)
             if r is None:
                 raise dk.DeckError("the engine forgot the game")

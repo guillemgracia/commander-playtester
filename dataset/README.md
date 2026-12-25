@@ -76,6 +76,7 @@ Each play has `turn` (every player's turn counts), `seat`, `action`, `cards`, `t
 - `changes`: cards that changed zone, as `{"seat", "card", "count", "from", "to", "token", "controller"}`. `seat` is the owner. Zones are `library`, `hand`, `stack`, `battlefield`, `graveyard`, `exile`, `command` and `none` (a token that appears or is gone). `card` is empty for cards nobody named.
 - `life`: new life totals that were said aloud.
 - `issues`: what failed the checks, if anything.
+- `basis`: missing when the play was heard. Only in rebuilt games: `unproven` when the words the AI quoted are not in the transcript, `deduced` when nobody says it but other plays need it. Leave these out if you only want what was said. A rebuilt game has `check.rebuilt`, with how many plays of each kind it holds.
 
 What to know before training on them:
 

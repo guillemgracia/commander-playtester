@@ -88,13 +88,14 @@ def vids(web, monkeypatch):
     main.db.run("DELETE FROM channels")
     main.videos.counted = dict.fromkeys(v.SERVICES, time.time())
     main.db.run("DELETE FROM settings WHERE key LIKE 'secret:%' OR key LIKE 'llm%' OR key LIKE 'videos%'")
-    for f in [*main.videos.matches.iterdir(), *main.videos.review.iterdir(), *main.videos.texts.iterdir(), *main.videos.drafts.iterdir()]: f.unlink()
+    for f in [*main.videos.matches.iterdir(), *main.videos.review.iterdir(), *main.videos.texts.iterdir(), *main.videos.drafts.iterdir(), *main.videos.halves.iterdir()]: f.unlink()
     monkeypatch.setattr(main.videos, "step", lambda *_: False)      # the tests drive the queue themselves
     for name in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"): monkeypatch.setenv(name, "")
     monkeypatch.setattr(main.videos, "stack", dict.fromkeys(v.SECRETS, ""))
     monkeypatch.setattr(main.llm, "stack", {**dict.fromkeys(llm.SECRETS, ""), "anthropic_key": "k"})
     monkeypatch.setattr(main.agent, "env", {"ANTHROPIC_API_KEY": "k"})
     monkeypatch.setattr(v, "linked_decks", lambda text: all_decks())
+    monkeypatch.setitem(v.DEFAULTS, "rebuilds", 0)       # test_reconstruct.py turns it on
     main.videos.resume()
     return main.videos
 

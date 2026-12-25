@@ -68,7 +68,7 @@ def use(web, name):
 
 @pytest.fixture(autouse=True)
 def second_task(monkeypatch):
-    monkeypatch.setitem(llm.TASKS, "second", "Does something else")
+    monkeypatch.setattr(llm, "TASKS", {"videos": llm.TASKS["videos"], "second": "Does something else"})
 
 
 @pytest.mark.parametrize("name", [k for k in llm.VENDORS if k not in ("custom", "gateway")])
@@ -191,7 +191,7 @@ def test_only_free_models_take_over_by_themselves(web, vendor, monkeypatch):
     assert web.get("/api/llm").json()["next"] == []
     use(web, "gemini")
     r = web.get("/api/llm").json()
-    assert {x["vendor"] for x in r["next"]} == {"gemini"} and r["next_stack"] is None and main.llm.chain("second") == [("gemini", "big-1")]
+    assert {x["vendor"] for x in r["next"]} == {"gemini"} and r["next_stack"] is None and main.llm.chain("second") == main.llm.chain("videos")
     monkeypatch.setitem(main.llm.given, "next", "openrouter:a/b:free, claude, nobody:x")
     r = web.get("/api/llm").json()
     assert [(x["vendor"], x["model"]) for x in r["next"]] == [("openrouter", "a/b:free"), ("claude", main.agent.model)]

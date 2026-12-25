@@ -285,7 +285,7 @@ def from_plays(game, types):
         for zone in table.zones.values():
             for e in zone:
                 e.pop("attacking", None)
-        text = play["text"] + ("" if play.get("sure", True) else " (not certain)")
+        text = play["text"] + ("" if play.get("sure", True) else " (not heard, worked out from other plays)" if play.get("basis") == "deduced" else " (not certain)")
         moves, first = [m for m in play.get("changes") or [] if m["seat"] in names], True
         if play["action"] == "cast" and seat is not None and play["cards"]:
             name = play["cards"][0]

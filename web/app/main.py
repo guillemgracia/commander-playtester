@@ -47,10 +47,10 @@ library = Library(db, matches, engine, DATA / "matches.db")
 matches.levels = library.levels
 agent = Agent(db, os.environ.get("CLAUDE_HOME") or DATA / "claude")
 llm = LLM(db, agent)
-videos = Videos(db, DATA, llm)
+rebuilder = Rebuilder(matches, engine)
+videos = Videos(db, DATA, llm, rebuilder=rebuilder)
 matches.noted = lambda match_id: library.one("SELECT 1 FROM notes WHERE match_id=? AND step IS NOT NULL", match_id) is not None
 match_judge = Judge(db, matches)
-rebuilder = Rebuilder(matches, engine)
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 STATIC = Path(__file__).parent.parent / "static"
 

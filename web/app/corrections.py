@@ -26,25 +26,31 @@ Without them the correction is not used.
 or lacks, with evidence. Otherwise leave them empty.
 - With nothing to correct, leave everything empty."""
 
+DEDUCE = """
+- This is the last look at the game, so you may also add what nobody says but what must have happened, because other plays are impossible \
+without it: a card that attacks was cast before, a player who is dead went out. Do this only when the transcript was silent about it, never to \
+fill a turn that nobody describes. Leave evidence empty and say in why which play proves it. It may only be about cards that the list \
+already shows, or basic lands. In all other corrections leave why empty."""
+
 WORDS = 4       # the shortest proof
 
 
-def schema(game_schema):
+def schema(game_schema, deduce=False):
     p = game_schema["properties"]
     def obj(**props): return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
     text, number = {"type": "string"}, {"type": "integer"}
     return obj(corrections={"type": "array", "items": obj(action={"type": "string", "enum": ["replace", "insert", "doubt", "repeated"]}, number=number,
-                                                          evidence=text, plays={"type": "array", "items": p["plays"]["items"]})},
+                                                          evidence=text, **({"why": text} if deduce else {}), plays={"type": "array", "items": p["plays"]["items"]})},
                commanders=p["players"], winner=text, winner_evidence=text,
                eliminated={"type": "array", "items": obj(seat=text, turn=number, evidence=text)})
 
 
-def request(question, game, findings):
+def request(question, game, findings, deduce=False):
     """The transcript and all that came with it, the list as it is, and the findings."""
     head = {k: game[k] for k in ("players", "winner", "turns", "eliminated")}
     rows = "\n".join(f"{i}: " + json.dumps({k: v for k, v in p.items() if k != "issues"}, ensure_ascii=False) for i, p in enumerate(game["plays"], 1))
     asked = "\n".join("- " + (f"play {f['play'] + 1}: " if f["play"] is not None else "") + f["text"] for f in findings)
-    return f"{question}\n\n<list>\n{json.dumps(head, ensure_ascii=False)}\n{rows}\n</list>\n<findings>\n{asked}\n</findings>\n\n{PROMPT}"
+    return f"{question}\n\n<list>\n{json.dumps(head, ensure_ascii=False)}\n{rows}\n</list>\n<findings>\n{asked}\n</findings>\n\n{PROMPT}{DEDUCE if deduce else ''}"
 
 
 def _words(text):
@@ -64,12 +70,13 @@ class Transcript:
         return sum(p in self.threes for p in parts) >= 0.6 * len(parts)
 
 
-def _same(a, b):
+def same(a, b):
     return all(a[k] == b[k] for k in ("turn", "seat", "action", "cards"))
 
 
-def apply(game, answer, transcript):
-    """(the corrected game, how many corrections were used). The given game stays as it is."""
+def apply(game, answer, transcript, deduce=()):
+    """(the corrected game, how many corrections were used). The given game stays as it is.
+    `deduce` holds the cards that an added play without proof may be about. Such plays are marked."""
     plays, used = [json.loads(json.dumps(p)) for p in game["plays"]], 0
     new, after, gone = {}, {}, set()
     names = [p["name"] for p in game["players"]]
@@ -81,9 +88,13 @@ def apply(game, answer, transcript):
             if not certain(plays[n - 1]): continue
             plays[n - 1]["sure"] = False
         elif kind == "repeated":
-            near = [i for i in range(max(1, n - 3), min(len(plays), n + 3) + 1) if i != n and i not in gone and _same(plays[i - 1], plays[n - 1])]
+            near = [i for i in range(max(1, n - 3), min(len(plays), n + 3) + 1) if i != n and i not in gone and same(plays[i - 1], plays[n - 1])]
             if not near: continue
             gone.add(n)
+        elif kind == "insert" and given and c.get("why") and not transcript.says(c["evidence"]):
+            given = [{**p, "sure": False, "basis": "deduced"} for p in given if {*p["cards"], *(x["card"] for x in p["changes"] if x["card"] and not x["token"])} <= set(deduce)]
+            if not given: continue
+            after.setdefault(n, []).extend(given)
         elif not given or not transcript.says(c["evidence"]): continue
         elif kind == "replace":
             if n in new: continue
