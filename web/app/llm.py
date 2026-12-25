@@ -48,7 +48,7 @@ VENDORS = {     # formats: how to ask for JSON, best first
 }
 GATEWAY = "gateway"
 TOKENS_A_MINUTE = 180_000      # to send at most. Google's free limit is 250,000 for some models, and what the gateway tries again counts too
-SHORT_WAITS = (65, 300)        # seconds to wait after the first and the second limit in a row
+SHORT_WAITS = (65, 300)        # seconds to wait after the first and the second limit or overload in a row
 PURPOSES = {"videos": "transcripts"}      # what a task is called in the gateway
 CLAUDE_COST = "Counts toward your Claude plan. Paid per use with an API key"
 # Who takes over while the person has no list of their own: only models of the vendor in use that Google gives for free, each with its own daily limit
@@ -74,8 +74,8 @@ class Blocked(Problem):
 
 
 class Limit(Blocked):
-    """The gateway's models are at their limit. `daily` when it says so, `wait` is the time it asks for, in seconds."""
-    def __init__(self, text, daily, wait):
+    """The gateway's models are at their limit or overloaded. `daily` when it says so, `wait` is the time it asks for, in seconds."""
+    def __init__(self, text, daily=False, wait=0):
         super().__init__(text)
         self.daily, self.wait = daily, wait
 
@@ -110,7 +110,7 @@ class LLM:
         self.on_change = []      # called after the settings change
         self.resting = {}        # (vendor, model) -> (until, why)
         self.free_at = 0         # when the gateway may be asked again
-        self.limited = 0         # how often in a row the gateway was at its limit
+        self.limited = 0         # how often in a row the gateway was at its limit or overloaded
         self.using = None        # the model that is answering now
         self.apply_claude()
 
@@ -285,7 +285,7 @@ class LLM:
             answer = self._ask(GATEWAY, PURPOSES.get(task, task), prompt, schema, system)
             self.limited = 0
             return answer
-        except Limit as e:      # a limit a minute is over soon. One that is still there after two short waits is a limit a day
+        except Limit as e:      # a limit a minute or an overload is often over soon. What is still there after two short waits takes longer
             wait = 3600 if e.daily or self.limited >= len(SHORT_WAITS) else max(SHORT_WAITS[self.limited], e.wait)
             self.limited += 1
             raise Blocked(str(e), time.time() + wait) from e
@@ -505,7 +505,7 @@ def _gateway_failure(code, text, url, name):
     if kind == "upstream_credentials_exhausted": return Blocked(f"A key inside the LLM gateway is not accepted or has no credit left: {said}")
     if "auto resolve a provider" in said: return Blocked(f'The LLM gateway has no rule for "{name}". Add a routing rule with that name to it')
     if kind == "no_key_supports_model" or "no keys found" in said or "config for provider" in said or code == 404: return Blocked(f"The LLM gateway does not have the model of its rule: {said}")
-    if code >= 500: return Blocked(f"The LLM gateway got no answer from its models: {said}")
+    if code >= 500: return Limit(f"The LLM gateway got no answer from its models: {said}")
     return _failure("The LLM gateway", code, text)
 
 
