@@ -15,7 +15,8 @@ import re
 from . import corrections, judge, rebuild
 from .matches import summary
 
-SIZE, MOST = 18_000, 8      # characters of a part, and how many parts at most
+SIZE, MOST = 36_000, 4      # characters of a part, and how many parts at most. Every part is a request, and free models allow few a day. A good first reading writes down up to 170 plays in one answer; a part has 50 to 70
+FORMER = (18_000, 8)        # until 2026-12-25. Games that were begun then go on with it
 BEFORE = 1_500              # characters before a part that are shown with it
 THIN = 0.4                  # plays per 1,000 characters. Good readings of real videos had 1.5 to 2, nearly empty ones under 0.25
 MOST_UNSURE = 1 / 3         # of the plays. With more, the game is a guess
@@ -32,7 +33,7 @@ Above are the rules for writing down plays; they hold here too, except that you 
 goes on from <table>.
 
 - Go through the part line by line. Write down every land, spell, ability, attack, block and elimination that the players say they do, \
-also the small ones. A part of a game usually holds 20 to 40 plays. Don't summarize, and don't merge several plays into one.
+also the small ones. A part of a game usually holds 40 to 70 plays. Don't summarize, and don't merge several plays into one.
 - <table> is what the plays so far lead to. Lands and small cards may be missing from it. <last> holds the last plays, and <before> the \
 end of the previous part, whose plays are already written down: don't repeat them. A play that begins there and ends in <part> does belong to <part>.
 - turn goes on counting from the turn in <last>. Every player's turn is one turn, and the players take them in the order given.
@@ -56,9 +57,9 @@ def schema(game_schema):
                eliminated={"type": "array", "items": obj(seat=text, turn=number, evidence=text)})
 
 
-def split(text):
+def split(text, size=None, most=None):
     """[(the end of what came before, the part)], cut between words."""
-    n = min(MOST, max(1, math.ceil(len(text) / SIZE)))
+    n = min(most or MOST, max(1, math.ceil(len(text) / (size or SIZE))))
     cuts = [0]
     for i in range(1, n):
         at = len(text) * i // n

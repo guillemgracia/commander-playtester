@@ -311,10 +311,12 @@ class LLM:
             with self.pacing:
                 n, since, until = self.limits.get(purpose, (0, 0, 0))
                 if began >= since or e.daily:       # requests that were on their way together meet the same limit, which counts once
-                    until = time.time() + (3600 if e.daily or n >= len(SHORT_WAITS) else max(SHORT_WAITS[n], e.wait))
+                    until = time.time() + (e.wait or 3600 if e.daily else 3600 if n >= len(SHORT_WAITS) else max(SHORT_WAITS[n], e.wait))
                     self.limits[purpose] = (n + 1, time.time(), until)
             log.warning('"%s" is at a limit or overloaded, after %.0f s: %s', purpose, time.time() - began, e)
-            raise Blocked(str(e), until) from e
+            out = Blocked(str(e), until)
+            out.daily = e.daily
+            raise out from e
         except (Blocked, Problem) as e:
             log.warning('"%s" gave no answer after %.0f s: %s', purpose, time.time() - began, e)
             raise
@@ -504,9 +506,20 @@ def _limit(who, text, said):
     kind = ("requests" if any("Request" in i for i in ids) else "tokens") + (" a day" if daily else " a minute")
     until = time.time() + 60
     if daily:      # they renew at midnight in California: 8:00 UTC, or 7:00 in summer
-        until = time.time() // 86400 * 86400 + 8 * 3600 + 300
-        if until < time.time(): until += 86400
+        until = _renewal()
     return Blocked(f"{who}'s {'free ' if any('FreeTier' in i for i in ids) else ''}limit{f' of {most[1]}' if most else ''} {kind} is used up{f' for {model[1]}' if model else ''}", until)
+
+
+def _renewal():
+    """When Google's daily limits renew: midnight in California, which is 8:00 UTC, or 7:00 in summer."""
+    until = time.time() // 86400 * 86400 + 8 * 3600 + 300
+    return until if until > time.time() else until + 86400
+
+
+def _asked_wait(text):
+    """The longest wait that an error asks for, in seconds, such as "retry in 17h50m3.2s"."""
+    times = [sum(float(n or 0) * k for n, k in zip(m, (3600, 60, 1))) for m in re.findall(r"retry in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)s)?", text)]
+    return max([0, *times, *(float(s) for s in re.findall(r'retryDelay\W+([\d.]+)s', text))])
 
 
 class Unsupported(Exception):
@@ -549,8 +562,14 @@ def _gateway_failure(code, text, url, name):
     if code == 403: return Blocked(f"The LLM gateway does not allow this app to use the model: {said}")
     if code == 402: return Blocked(f"The models of the LLM gateway have no credit left: {said}")
     if code == 429:
-        daily, after = re.search(r"per.?day|daily", said, re.I), (data.get("extra_fields") or {}).get("retry_after_ms") or 0
-        return Limit(f"The models of the LLM gateway have reached their limit: {said.splitlines()[0]}", bool(daily), after / 1000)
+        # the gateway's own retry_after_ms may be minutes for a limit a day, so what the vendor wrote counts more
+        after, asked = (data.get("extra_fields") or {}).get("retry_after_ms") or 0, _asked_wait(text)
+        google, daily = re.search(r"free_tier|generativelanguage|RESOURCE_EXHAUSTED|PerDay", text), asked > 3600 or re.search(r"per.?day|daily", text, re.I)
+        if daily and google:
+            most, model = re.search(r"limit: (\d+)", text), re.search(r"model: ([\w.-]+)", text)
+            return Limit("Google's free quota is used up" + (f" ({most[1]} requests a day{f' for {model[1]}' if model else ' per model'})" if most else ""), True, asked + 60 if asked > 3600 else _renewal() - time.time())
+        if daily: return Limit(f"The models of the LLM gateway have reached their limit: {said.splitlines()[0]}", True, asked)
+        return Limit(f"The models of the LLM gateway have reached their limit: {said.splitlines()[0]}", False, max(after / 1000, asked))
     if kind == "upstream_credentials_exhausted": return Blocked(f"A key inside the LLM gateway is not accepted or has no credit left: {said}")
     if "auto resolve a provider" in said: return NoRule(f'The LLM gateway has no rule for "{name}". Add a routing rule with that name to it')
     if kind == "no_key_supports_model" or "no keys found" in said or "config for provider" in said or code == 404: return Blocked(f"The LLM gateway does not have the model of its rule: {said}")

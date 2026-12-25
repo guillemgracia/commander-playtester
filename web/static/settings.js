@@ -130,7 +130,7 @@ async function drawSettings() {
       input('min_plays', 'Fewest plays in a game', {type: 'number', min: 1, max: 500, required: true}),
       input('min_ok', 'Plays that must pass, in %', {type: 'number', min: 0, max: 100, required: true}, 'A game below this waits for your look.'),
       input('parallel', 'Games at the same time', {type: 'number', min: 1, max: 10, required: true}, 'In each stage: AI reading, checking and rebuilding. More is faster until the AI reaches its limit per minute.'),
-      input('rebuilds', 'Failed games to rebuild per day', {type: 'number', min: 0, max: 100, required: true}, 'A game that does not pass is read once more, in small parts, and Forge plays the result to find what is missing. It takes about 5 to 12 requests to the AI. 0 leaves it to the "Rebuild it" button.'))),
+      input('rebuilds', 'Failed games to rebuild per day', {type: 'number', min: 0, max: 100, required: true}, 'A game that does not pass is read once more, in small parts, and Forge plays the result to find what is missing. It takes about 3 to 8 requests to the AI. 0 leaves it to the "Rebuild it" button.'))),
     h('section', {}, h('h3', {}, 'GitHub'), h('div', {class: 'form'},
       check('github_upload', 'Upload finished games'),
       input('github_repo', 'Repository', {required: true, pattern: '[\\w.\\-]+/[\\w.\\-]+'}), input('github_branch', 'Branch', {required: true}),

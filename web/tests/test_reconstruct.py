@@ -100,10 +100,54 @@ def test_what_the_checks_learned_needs_no_ai(web, on, monkeypatch):  # noqa: F81
     assert on.rebuild_next(on.config()) and only(web)["passed"] == 1 and on.rebuilt_today() == 0 and saved(on)["made"] == record["made"]
 
 
+def test_no_answer_costs_nothing(web, on, monkeypatch):  # noqa: F811
+    def limit(*a, **kw):
+        e = llm.Blocked("Google's free quota is used up", time.time() + 9999)
+        e.daily = True
+        raise e
+    g, asked = game(), []
+    first = {**g, "plays": g["plays"][:4], "turns": 4}
+    monkeypatch.setattr(main.llm, "ask", reader(g, asked, first=first))
+    upload(web, text=transcript(g))
+    on.db.set_setting("videos", {"rebuilds": 0})
+    step(on)
+    on.db.set_setting("videos", {"rebuilds": 3})
+    monkeypatch.setattr(main.llm, "ask", limit)
+    assert not on.rebuild_next(on.config()) and on.rebuilt_today() == 0 and not list(on.halves.iterdir()) and on.scarce()
+    on.resume()
+    on.add({"id": "d" * 11, "title": "Game d"}, "waiting")               # one request for this one, several for a rebuild
+    (on.texts / ("d" * 11 + ".txt")).write_text(GAME_TALK)
+    monkeypatch.setattr(main.llm, "ask", reader(g, asked, first=first))
+    assert not on.rebuild_next(on.config())
+    on.state.update(blocked="limit", until=time.time() + 99)              # but nothing waits for a model that can't be asked
+    assert on.rebuild_next(on.config()) and on.rebuilt_today() == 1 and only(web)
+
+
+def test_a_thin_answer_is_not_asked_for_twice(web, on, monkeypatch):  # noqa: F811
+    g, asked = game(), []
+    first = {**g, "plays": g["plays"][:4], "turns": 4}
+    read = reader(g, asked, forget=range(4, 37), first=first)
+    monkeypatch.setattr(main.llm, "ask", read)
+    upload(web, text=transcript(g))
+    step(on)
+    asked.clear()
+
+    def ask(task, prompt, *a, **kw):
+        if "Your first answer for this part" in prompt: raise llm.Blocked("limit", time.time() + 99)
+        return read(task, prompt, *a, **kw)
+    monkeypatch.setattr(main.llm, "ask", ask)
+    on.db.run("UPDATE videos SET again='asked'")
+    assert not on.rebuild_next(on.config()) and len(asked) == 1
+    on.resume()
+    monkeypatch.setattr(main.llm, "ask", reader(g, asked, first=first))
+    assert on.rebuild_next(on.config()) and only(web)["passed"] == 1
+    assert sum("<part>" in p and "Your first answer" not in p and p.split("<part>")[1].startswith("\n[1:00]") for _, p in asked) == 1
+
+
 def test_parts():
     text = "\n".join(f"line {i} " + "x" * 50 for i in range(2000))
     parts = rc.split(text)
-    assert "".join(p for _, p in parts) == text and len(parts) == 7 and all(text.count(b + p) == 1 for b, p in parts)
+    assert "".join(p for _, p in parts) == text and len(parts) == 4 and len(rc.split(text, *rc.FORMER)) == 7 and all(text.count(b + p) == 1 for b, p in parts)
     assert rc.split("short") == [("", "short")] and "".join(p for _, p in rc.split("y" * 50000)) == "y" * 50000
 
 

@@ -89,6 +89,8 @@ Every transcript then goes through these stages:
 
 Each stage handles several games at once, four by default (**Games at the same time**, or `VIDEO_PARALLEL`), and no stage waits for another. **Training data** shows every game that is being worked on. With a gateway, all requests share one pace, `LLM_TOKENS_MINUTE`, so that Google's limit per minute holds for all of them. Raise it when your models allow more.
 
+A limit per day pauses the stage until the time that the vendor gives, and **Training data** shows it. For a day and a half after such a limit, first readings go before rebuilding, because they take one request and a rebuild several. A game that no model answered doesn't count for the day.
+
 When the AI's limit is used up, the next model under **When its limit is reached** takes over, and the first one goes on when its limit renews. Without a list of your own, a Gemini model is followed by the other Gemini models that Google gives for free. Each game says which model read it. If a model that stands in fails on a game, the game waits for the first one. When the AI gave back next to nothing for several games, choose a better model and press **Read again** next to their number: they go back in the queue, and their transcripts are not paid for again. Games that are half rebuilt are left alone. These readings don't count towards the number per day.
 
 When an update improves the checks, the games that did not pass go through them once more, without the AI. A game that Forge could not check is checked as soon as Forge can play it.

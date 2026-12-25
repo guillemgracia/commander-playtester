@@ -626,6 +626,7 @@ class Verdict:
         return self
 
 
+SCARCE = 36 * 3600      # seconds after a limit per day in which first readings go before rebuilding
 CHECKS = 1              # a new number has the games that did not pass checked again, without the AI
 UNCHECKED = "Forge could not check it"
 
@@ -725,6 +726,10 @@ class Videos:
     def check_again(self):
         """Once after the checks learned something: the games that didn't pass go through them again. No AI is asked."""
         if self.db.get_setting("videos_checks", 0) >= CHECKS: return
+        for half in self.halves.glob("*.json"):      # begun before 2026-12-25 15:00, when no model answered even the first part. They counted all the same
+            if json.loads(half.read_text(encoding="utf-8")).get("models"): continue
+            half.unlink()
+            if self.db.one("SELECT 1 FROM videos WHERE id=? AND again IS NULL", half.stem): self.count("videos_rebuilt", -1)
         for r in self.db.all("SELECT id, note FROM videos WHERE status='review'"):
             path, draft = self.review / f"{r['id']}.json", self.drafts / f"{r['id']}.json"
             if not path.exists() or draft.exists(): continue
@@ -1133,6 +1138,7 @@ class Videos:
         if old: now.record["check"].update(old["check"])
         good = self.keep_game(vid, now.record, now.score, now.tried)
         (self.drafts / f"{vid}.json").unlink(missing_ok=True)
+        if good: (self.halves / f"{vid}.json").unlink(missing_ok=True)
         if old and not good: return "review", old["note"]
         return "verified" if good else "review", "; ".join([*now.record["check"]["problems"], *(f"the judge found a big error: {x}" for x in now.big), *said_by_forge(now.record), f"read by {made}"])
 
@@ -1165,6 +1171,7 @@ class Videos:
     def block(self, kind, e):
         blocked, until = BLOCKS[kind]
         self.state.update({blocked: str(e), until: e.until or time.time() + 3600})
+        if getattr(e, "daily", False): self.db.set_setting("videos_scarce", time.time())
 
     def take(self, kind, choose, stage):
         """The next game for this thread, which no other thread gets, or None."""
@@ -1194,21 +1201,25 @@ class Videos:
         video = min(rows, key=lambda r: (not r["again"], r["id"] not in begun, r["added"]), default=None)
         return video and {**video, "counts": not video["again"] and video["id"] not in begun}
 
+    def scarce(self):
+        """Whether a model was at its limit per day not long ago, so that every request counts."""
+        return time.time() < self.db.get_setting("videos_scarce", 0) + SCARCE
+
     def rebuild_next(self, c):
         if time.time() < self.state["again_until"]: return False
 
         def choose():
             video = self.next_failed(c)
+            if video and video["counts"] and self.scarce() and self.readable(c): return None      # a first reading is one request, this is several
             if video and video["counts"]: self.count("videos_rebuilt", 1)
             return video
         video = self.take("rebuild", choose, "Reading it again in parts")
         if not video: return False
         vid = video["id"]
-        half = self.halves / f"{vid}.json"
+        half, used = self.halves / f"{vid}.json", False
         try:
             try:
                 status, note = self.rebuild(video, c)
-                if video["counts"] and not half.exists(): self.count("videos_rebuilt", -1)      # it passed without the AI
             except Later as e: return self.postpone("rebuild", video, e)
             except Blocked as e:      # a limit, or a model that has to come back. What is done so far is kept
                 self.block("rebuild", e)
@@ -1220,9 +1231,12 @@ class Videos:
                 log.exception("rebuilding %s failed", vid)
                 status, note = video["status"], self.tried(video, f"something went wrong: {e}")
             self.db.run("UPDATE videos SET status=?, note=?, again='done' WHERE id=?", status, note, vid)
+            used = half.exists()
             for folder in (self.halves, self.drafts): (folder / f"{vid}.json").unlink(missing_ok=True)
             return True
-        finally: self.work.pop(vid)
+        finally:
+            if video["counts"] and not used and not half.exists(): self.count("videos_rebuilt", -1)      # no model answered, or none was needed
+            self.work.pop(vid)
 
     @staticmethod
     def tried(video, why):
@@ -1246,8 +1260,7 @@ class Videos:
             self.db.run("UPDATE videos SET uploaded=0 WHERE id=?", vid)
             return "verified", f"passes since the checks were improved; {old['made'].partition(' with ')[2] and 'read by ' + old['made'].partition(' with ')[2]}"
         if first and not first["plays"]: first = {**first, "winner": "", "eliminated": []}
-        state = json.loads(half.read_text(encoding="utf-8")) if half.exists() else {"at": 0, "game": reconstruct.begin(first), "models": [], "rounds": 0, "told": [], "out": 0}
-        self.save_draft(half, state)
+        state = json.loads(half.read_text(encoding="utf-8")) if half.exists() else {"at": 0, "game": reconstruct.begin(first), "models": [], "rounds": 0, "told": [], "out": 0, "split": [reconstruct.SIZE, reconstruct.MOST]}
 
         def ask(prompt, schema):
             if self.held() == "stopped": raise Stopped
@@ -1255,16 +1268,19 @@ class Videos:
             if answer.model not in state["models"]: state["models"].append(answer.model)
             return answer.data
 
-        game, pieces, asked = state["game"], reconstruct.split(text), question(video, None, decks)
+        game, pieces, asked = state["game"], reconstruct.split(text, *state.get("split", reconstruct.FORMER)), question(video, None, decks)
         wrong = [f["text"] for f in before.findings] + (before.record["check"].get("forge") or {}).get("notes", []) if before else []
         for i, (lead, part) in enumerate(pieces):
             if i < state["at"]: continue
             self.say(vid, f"Reading it again, part {i + 1} of {len(pieces)}")
-            answer = ask(reconstruct.request(asked, game, first, lead, part, know, wrong), reconstruct.schema(SCHEMA))
+            answer = state.get("thin") or ask(reconstruct.request(asked, game, first, lead, part, know, wrong), reconstruct.schema(SCHEMA))
             n = reconstruct.few(answer, part)
             if n is not None:
+                state["thin"] = answer      # it cost a request, so it is kept in case the next one has to wait
+                self.save_draft(half, state)
                 more = ask(reconstruct.request(asked, game, first, lead, part, know, wrong, few=n), reconstruct.schema(SCHEMA))
                 if len(more["plays"]) > n: answer = more
+            state.pop("thin", None)
             state["out"] += answer["game"] == "none"
             reconstruct.join(game, answer, corrections.Transcript(lead + part))
             if game["plays"]: self.weigh(video, game, decks, c)      # tidies the names of the cards, and looks them up
@@ -1279,7 +1295,7 @@ class Videos:
             return self.with_forge(vid, self.weigh(video, x, decks, c))
         now, transcript = weigh(game), corrections.Transcript(text)
         whole = question(video, text, decks)
-        while state["rounds"] < reconstruct.ROUNDS:
+        while state["rounds"] < reconstruct.ROUNDS and now[0][0]:      # a game that passes needs no more requests
             new = [f for f in now.findings if f["key"] not in state["told"]]
             if not any(f["worth"] for f in new): break
             self.say(vid, f"Correcting what the judge and Forge found, round {state['rounds'] + 1}")
@@ -1530,15 +1546,17 @@ class Videos:
         day, count = self.db.get_setting("videos_read", ["", 0])
         return count if day == str(date.today()) else 0
 
+    def readable(self, c):
+        """The transcripts that the AI may read now."""
+        if self.state["blocked"] and time.time() < self.state["until"]: return []
+        drafts, free = {f.stem for f in self.drafts.glob("*.json")}, self.read_today() < c["limit"]
+        return [r for r in self.db.all("SELECT * FROM videos WHERE status='waiting'")
+                if r["id"] not in drafts and time.time() >= self.later.get(r["id"], 0) and (r["manual"] or r["by_hand"] or free)]
+
     def read_next(self, c):
         """Has the AI read the next transcript. Its answer is a draft, which check_next() takes."""
-        if self.state["blocked"] and time.time() < self.state["until"]: return False
-
         def choose():
-            drafts = {f.stem for f in self.drafts.glob("*.json")}
-            free = self.read_today() < c["limit"]
-            rows = [r for r in self.db.all("SELECT * FROM videos WHERE status='waiting'") if r["id"] not in drafts and time.time() >= self.later.get(r["id"], 0)]
-            video = min((r for r in rows if r["manual"] or r["by_hand"] or free), key=lambda r: (-r["manual"], -r["by_hand"], not has_word(SERIES, r["title"]), r["added"]), default=None)
+            video = min(self.readable(c), key=lambda r: (-r["manual"], -r["by_hand"], not has_word(SERIES, r["title"]), r["added"]), default=None)
             if not video: return None
             self.db.run("UPDATE videos SET status='working', note=NULL WHERE id=?", video["id"])
             video["counts"] = not video["manual"] and not video["by_hand"]

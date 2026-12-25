@@ -661,8 +661,11 @@ def test_better_checks_reach_old_games_without_an_ai(web, vids, monkeypatch):
         assert only(web)["status"] == "waiting" and v.Videos.step(vids, "check")
     before = only(web)["note"]
     vids.write(path, record)
+    (vids.halves / "abcdefghijk.json").write_text('{"at": 0, "models": []}')      # an older version counted this one although no model answered
+    vids.count("videos_rebuilt", 2)
     again()
     assert only(web)["status"] == "review" and only(web)["note"] == before and json.loads(path.read_text())["made"] == record["made"]      # still not good
+    assert vids.rebuilt_today() == 1 and not list(vids.halves.iterdir())
     vids.write(path, {**record, "winner": "Prof"})
     again()
     now = json.loads((vids.matches / "abcdefghijk.json").read_text())
