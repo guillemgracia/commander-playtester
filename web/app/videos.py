@@ -1289,6 +1289,12 @@ def routes(videos):
     def games(channel: str = ""):
         return videos.games(channel)
 
+    @router.get("/{vid}/transcript")
+    def transcript(vid: str):
+        path = videos.texts / f"{vid}.txt"
+        if not videos.db.one("SELECT 1 FROM videos WHERE id=?", vid) or not path.exists(): raise HTTPException(404, "The app has no transcript of this video")
+        return {"text": path.read_text(encoding="utf-8")}
+
     @router.post("", status_code=201)
     def upload(body: Upload):
         return {"id": videos.upload(body)}

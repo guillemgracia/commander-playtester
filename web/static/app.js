@@ -3,7 +3,7 @@ const $ = s => document.querySelector(s);
 const PIP = {W: '#f7efc4', U: '#4a9ad4', B: '#4a4351', R: '#df5a3c', G: '#3f9a5c'};
 const BRACKET = {1: 'Exhibition', 2: 'Core', 3: 'Upgraded', 4: 'Optimized', 5: 'cEDH'};
 const BASIC = /^(Snow-Covered )?(Plains|Island|Swamp|Mountain|Forest|Wastes)$/;
-const PAGES = {};     // pages that aren't a deck, by hash: {draw(force)}. settings.js fills it
+const PAGES = {};     // pages that aren't a deck, by hash: {draw(force)}. settings.js and library.js fill it
 let page = null;
 let decks = [], status = {}, current = null, openRun = null, drawn = '';
 

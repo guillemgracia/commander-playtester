@@ -64,7 +64,7 @@ The token gives access to your plan: keep it in Portainer only. Your plan is for
 
 ## Games from videos
 
-**Settings** in the app holds the YouTube channels and the limits for turning recorded games into data. Keys go in Portainer. You need:
+**Settings** in the app holds the YouTube channels and the limits for turning recorded games into data. Keys go in Portainer. **Training data** shows how far each channel is, with its videos and their transcripts. You need:
 
 1. A key of at least one transcript service. Six are supported, each with a free allowance; the app moves to the next when one runs out. Don't add a payment method to those accounts, so they can't charge you.
 2. An AI model that reads the transcripts, chosen under **AI models**: Claude with the token of the deck chat, OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, or any OpenAI-compatible service, such as Ollama on the same PC. The transcript is sent to the vendor you choose. With your Claude plan, reading one game uses far more than a chat question.
@@ -72,10 +72,10 @@ The token gives access to your plan: keep it in Portainer only. Your plan is for
    - For Ollama, set `OLLAMA_CONTEXT_LENGTH` to at least 65536 and, on Linux, `OLLAMA_HOST=0.0.0.0`, then use the address `http://host.docker.internal:11434/v1`.
 3. For the upload, a GitHub [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only, with **Contents** set to read and write.
 
-**Start** (or the setting **Work through these channels**) makes the app work. **Pause** stops the fetching, while the AI goes on with the transcripts that are there. **Stop** rests both until you press Start, also after an update. A transcript or an answer that is on its way is finished and kept. The app does this for every channel:
+On the Training data page, **Start** (or the setting **Work through these channels**) makes the app work. **Pause** stops the fetching, while the AI goes on with the transcripts that are there. **Stop** rests both until you press Start, also after an update. A transcript or an answer that is on its way is finished and kept. The app does this for every channel:
 
 1. Lists its videos from today back to the first one. TranscriptAPI and ScrapeCreators give titles, Supadata doesn't, and the others can't list. So set a key of one of the first two: without titles, a credit goes to every video.
-2. Picks the likely games by title and length. The word lists are for English and Spanish titles, accents don't matter, and a `#` stands for a number. Each channel opens to its videos and how far each one is: transcript, synthesized, judged, and pass or no pass. **Left out** shows the rest, and **Read it** brings one back. Before you start, **List the channels** does only these two steps.
+2. Picks the likely games by title and length. The word lists are for English and Spanish titles, accents don't matter, and a `#` stands for a number. Each channel opens to its videos and how far each one is: transcript, synthesized, judged, and pass or no pass. Select **Transcript** to read it. **Left out** shows the rest, and **Read it** brings one back. Before you start, **List the channels** does only these two steps.
 3. Fetches the transcripts: first the series that are surely games, such as Shuffle Up & Play, then the rest, each from the oldest to today. A video counts as having no transcript only when two services say so, and a service that finds nothing three times in a row rests. When all allowances are used up it pauses, tries again every few hours, and goes on where it was. Every transcript is kept in the `data` volume, so none is paid for twice.
 4. Looks for new videos once a day. If that costs a credit, it waits until the older games of that channel are fetched.
 
@@ -103,7 +103,7 @@ You can also upload a transcript yourself, without any transcript service. The a
 
 ## Training data
 
-**Training data** in the left panel shows what the matches database holds and downloads it as one SQLite file: every match with its decks, brackets, results, judge scores and plays, for training your own AI. [dataset/README.md](dataset/README.md) describes it, and [dataset/load_matches.py](dataset/load_matches.py) reads it.
+**Training data** in the left panel shows what the matches database holds and downloads it as one SQLite file: every match with its decks, brackets, results, judge scores and plays, for training your own AI. Below that are the YouTube channels, with their progress and every transcript. [dataset/README.md](dataset/README.md) describes it, and [dataset/load_matches.py](dataset/load_matches.py) reads it.
 
 ### Reviewing matches yourself
 

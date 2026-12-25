@@ -757,3 +757,9 @@ def test_a_game_keeps_its_model_and_says_which(web, vids, monkeypatch):
     upload(web)
     step(vids)
     assert wanted[:2] == [None, "gemini big"] and "read by gemini big, corrected by gemini other" in only(web)["note"]
+
+
+def test_a_transcript_can_be_read(web, vids):
+    upload(web)
+    assert web.get("/api/videos/abcdefghijk/transcript").json()["text"] == GAME_TALK.strip()
+    assert web.get("/api/videos/bbbbbbbbbbb/transcript").status_code == 404
