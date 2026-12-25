@@ -38,7 +38,7 @@ def load_ais():
 AIS = load_ais()
 CARDS = os.path.join(DATA, "cards.txt")
 RECORD = os.environ.get("RECORD", "1") not in ("", "0", "false")   # keep every choice as training data
-REBUILDS = 2   # raise it when video games would now be rebuilt better: the app then has them all rebuilt again
+REBUILDS = 3   # raise it when video games would now be rebuilt better: the app then has them all rebuilt again
 REPLAYS = os.environ.get("REPLAYS", "1") not in ("", "0", "false")   # write each game down so it can be watched
 MAX_BODY = 4 << 20
 

@@ -216,7 +216,12 @@ public class PodRunner {
         long wall = (System.nanoTime() - t0) / 1_000_000, cpu = (os.getProcessCpuTime() - cpu0) / 1_000_000;
         boolean stopped = ex.awaitTermination(20, TimeUnit.SECONDS);
         Reasons.watch(null);
-        if (guide != null && guide.again && status.equals("ok") && stopped) { return true; }
+        AiCache.clear(); // it would keep this game in memory
+        if (guide != null && guide.again && status.equals("ok") && stopped) {
+            guide.close();
+            if (replay != null) { replay.close(); }
+            return true;
+        }
 
         String winner = "";
         GameOutcome o = game.getOutcome();
@@ -242,7 +247,7 @@ public class PodRunner {
             if (replay.problem != null) { System.out.println("REPLAY " + id + " stopped: " + replay.problem); }
             if (reasons.problem != null) { System.out.println("REASONS " + id + " stopped: " + reasons.problem); }
         }
-        if (guide != null) { Files.writeString(dest.resolveSibling(id + ".rebuild.json"), guide.report(status).toString()); }
+        if (guide != null) { Files.writeString(dest.resolveSibling(id + ".rebuild.json"), guide.report(status).toString()); guide.close(); }
         Files.move(tmp, dest, StandardCopyOption.ATOMIC_MOVE);
         System.out.printf("POD %s %s winner=%s turn=%d wall=%dms cpu=%dms%n", id, status, winner, game.getPhaseHandler().getTurn(), wall, cpu);
         return stopped;

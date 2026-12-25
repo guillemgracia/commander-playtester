@@ -24,9 +24,12 @@ import java.util.*;
  * list wins: the table is corrected and the difference is reported.
  */
 final class Guide {
-    private static final Map<Game, Guide> OPEN = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Game, Guide> OPEN = new java.util.concurrent.ConcurrentHashMap<>();
 
     static Guide of(Game g) { return OPEN.get(g); }
+
+    /** The guide knows its game, so without this neither would ever leave the memory. */
+    void close() { OPEN.remove(game); }
 
     /** One play of the list. */
     private static final class Step {

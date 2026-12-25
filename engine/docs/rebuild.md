@@ -46,12 +46,12 @@ The record has `source: "video"`, `options_complete: false`, and `unknown: ["han
 
 `src/check_rebuild.py` turns finished Forge games into lists like those of a video, rebuilds them, and compares every turn with the real game.
 
-Result on 5 games on 2026-12-24, averaged over all turns. "Plain" is the same list shown without Forge.
+Result on 5 games on 2026-12-25, averaged over all turns. "Plain" is the same list shown without Forge.
 
 | List | Permanents right | Lands off by | Life totals right | Plays left out |
 |---|---|---|---|---|
-| Only what was cast and who attacked | 82% (plain 65%) | 0.1 (plain 4.2) | 60% (plain 37%) | 5 of 443 |
-| With zone changes and life, but a third of the lands and a tenth of the plays missing | 85% (plain 85%) | 0.4 (plain 3.2) | 71% (plain 73%) | 5 of 469 |
+| Only what was cast and who attacked | 80% (plain 65%) | 0.1 (plain 4.2) | 61% (plain 37%) | 5 of 443 |
+| With zone changes and life, but a third of the lands and a tenth of the plays missing | 86% (plain 85%) | 0.4 (plain 3.2) | 71% (plain 73%) | 5 of 469 |
 | Every play, zone change and life total | 93% (plain 99%) | 0.3 (plain 4.1) | 80% (plain 78%) | 2 of 563 |
 
 So Forge helps most when the list is short. When a list is perfect, the plain list places cards more exactly, because random events (mill, votes, coin flips) come out differently. Permanents leave out lands.

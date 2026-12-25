@@ -289,6 +289,7 @@ final class SeatPlayer extends LobbyPlayerAi {
 
         /** The next play of the list this game follows. Passes are not written down: nobody saw the other options. */
         private List<SpellAbility> guided(Guide guide) {
+            AiCache.clear(); // Forge does this whenever its AI picks a play; what is in it is out of date by now
             SpellAbility sa = guide.next(player);
             if (sa == null) { return null; }
             if (seat.records()) {

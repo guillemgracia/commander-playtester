@@ -33,6 +33,9 @@ public final class ReplayWriter {
 
     private static final Map<Game, ReplayWriter> OPEN = new ConcurrentHashMap<>();
 
+    /** Lets go of the game. Writing the replay does it too. */
+    void close() { OPEN.remove(game); }
+
     /** The number, from 0, of the last frame written for this game; null before the first, or without a replay. */
     static Integer lastFrame(Game game) {
         ReplayWriter w = OPEN.get(game);
@@ -487,7 +490,7 @@ public final class ReplayWriter {
                 now("end", -1, winner.isEmpty() ? "The game ends without a winner" : winner + " wins", List.of());
             });
             closed = true;
-            OPEN.remove(game);
+            close();
             all = new ArrayList<>(frames);
         }
         if (problem != null || all.isEmpty()) { return; }
