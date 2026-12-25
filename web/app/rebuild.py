@@ -248,10 +248,11 @@ class Rebuilder:
 
     def trial(self, key, game):
         """(what Forge says about a game that isn't stored yet, its replay, its record), or None when it can't say."""
-        gid, info = f"trial-{key}-{time.time_ns()}", {"version": VERSION}
+        health = self.engine.health() or {}
+        if not health.get("rebuilds"): return None
+        gid, info = f"trial-{key}-{time.time_ns()}", {"version": VERSION, "engine": int(health["rebuilds"]), "revision": health.get("revision")}
         replay = record = None
         try:
-            if not (self.engine.health() or {}).get("rebuilds"): return None
             self.play(gid, self.prepare(game), info, limit=WAIT)
             if not info["error"]: replay, record = self.engine.replay(gid), self.engine.rebuilt_record(gid)
         except (httpx.HTTPError, dk.DeckError, KeyError, TypeError, ValueError, AttributeError) as e:

@@ -110,3 +110,11 @@ def test_failed_games_get_another_try(web, game, monkeypatch):  # noqa: F811
     monkeypatch.setattr(main.matches, "noted", lambda match_id: False)
     main.rebuilder.sweep()
     assert main.matches.rebuilt("abc")["engine"] == 2
+
+
+def test_a_trial_is_not_played_again(web, game, monkeypatch):  # noqa: F811
+    tried = main.rebuilder.trial("abc", json.loads(json.dumps(VIDEO)))
+    main.rebuilder.adopt(game, tried)
+    monkeypatch.setattr(main.rebuilder, "rebuild", lambda *a: pytest.fail("Forge played it twice"))
+    main.rebuilder.sweep()
+    assert web.get("/api/matches/video:abc").json()["rebuild"]["plays"] == 3

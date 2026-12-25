@@ -1,6 +1,10 @@
+import com.google.common.collect.Iterables;
 import forge.ai.AiController;
+import forge.ai.ComputerUtilCard;
 import forge.ai.PlayerControllerAi;
 import forge.game.*;
+import forge.game.ability.AbilityKey;
+import forge.game.ability.ApiType;
 import forge.game.card.*;
 import forge.game.combat.Combat;
 import forge.game.cost.Cost;
@@ -13,7 +17,8 @@ import java.util.*;
 
 /**
  * Forge's AI, except in a game that follows a written list of plays (see Guide): there the list answers whatever it can,
- * and the AI only settles what it leaves open. In every other game this class changes nothing.
+ * and the AI only settles what it leaves open. In every other game this class only answers one
+ * question that Forge's AI can't, see playerOrCard.
  */
 abstract class GuidedController extends PlayerControllerAi {
     GuidedController(Game game, Player p, forge.LobbyPlayer seat) {
@@ -110,7 +115,25 @@ abstract class GuidedController extends PlayerControllerAi {
     @Override
     public <T extends GameEntity> T chooseSingleEntityForEffect(FCollectionView<T> from, DelayedReveal reveal, SpellAbility sa, String title, boolean optional, Player target, Map<String, Object> params) {
         T t = told(from, sa);
+        if (t == null) { t = playerOrCard(from, sa); }
         return t != null ? t : super.chooseSingleEntityForEffect(from, reveal, sa, title, optional, target, params);
+    }
+
+    /** "That player or a permanent they control" (Zevlor, Elturel Exile): Forge's AI breaks on such a mix, so take what suits the copied spell. Null for any other choice. */
+    private <T extends GameEntity> T playerOrCard(FCollectionView<T> from, SpellAbility sa) {
+        T who = null;
+        List<T> cards = new ArrayList<>();
+        for (T e : from) { if (e instanceof Player) { who = e; } else { cards.add(e); } }
+        if (who == null || cards.isEmpty() || sa.getApi() != ApiType.CopySpellAbility) { return null; }
+        SpellAbility spell = (SpellAbility) sa.getRootAbility().getTriggeringObject(AbilityKey.SpellAbility);
+        while (spell != null && (!spell.usesTargeting() || spell.getTargets().isEmpty())) { spell = spell.getSubAbility(); }
+        if (spell == null) { return who; }
+        SpellAbility aimed = spell;
+        cards.removeIf(c -> !aimed.canTarget(c));
+        if (cards.isEmpty() || aimed.canTarget(who) && aimed.getTargets().getFirstTargetedPlayer() != null) { return who; }
+        Card best = ComputerUtilCard.getBestAI(new CardCollection(Iterables.filter(cards, Card.class)));
+        for (T c : cards) { if (c == best) { return c; } }
+        return cards.get(0);
     }
 
     @Override
