@@ -148,15 +148,22 @@ abstract class GuidedController extends PlayerControllerAi {
         return t != null ? new CardCollection(t) : super.chooseCardsForEffect(from, sa, title, min, max, optional, params);
     }
 
+    /** A card that may come into play from a hand (Kodama of the East Tree): hands are guesses, so without a word of the list nothing does. */
+    private boolean unseen(ZoneType to, List<ZoneType> origin) {
+        return guide() != null && to == ZoneType.Battlefield && origin != null && origin.equals(List.of(ZoneType.Hand));
+    }
+
     @Override
     public Card chooseSingleCardForZoneChange(ZoneType to, List<ZoneType> origin, SpellAbility sa, CardCollection from, DelayedReveal reveal, String prompt, boolean optional, Player decider) {
         Card c = told(from, sa);
+        if (c == null && optional && unseen(to, origin)) { return null; }
         return c != null ? c : super.chooseSingleCardForZoneChange(to, origin, sa, from, reveal, prompt, optional, decider);
     }
 
     @Override
     public List<Card> chooseCardsForZoneChange(ZoneType to, List<ZoneType> origin, SpellAbility sa, CardCollection from, int min, int max, DelayedReveal reveal, String prompt, Player decider) {
         List<Card> t = told(from, sa, min, max, () -> List.<Card>of());
+        if (t == null && min == 0 && unseen(to, origin)) { return List.of(); }
         return t != null ? t : super.chooseCardsForZoneChange(to, origin, sa, from, min, max, reveal, prompt, decider);
     }
 

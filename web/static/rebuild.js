@@ -12,7 +12,7 @@ const Rebuild = (() => {
       return h('li', {class: n.failed ? 's2' : ''}, h('button', {class: 'jstep', disabled: step < 0, onclick: () => seek(step)}, n.failed && h('span', {}, 'Could not be played'), h('strong', {}, n.text),
         h('small', {}, `Turn ${n.turn}. Show it on the table`)), h('p', {}, n.notes.join(' ')));
     };
-    const counts = [['Cards put in a hand so they could be played', g.cards_placed], ['Lands added because a spell needed them', g.lands], ['Targets the video did not name', g.targets],
+    const counts = [['Cards put in a hand so they could be played', g.cards_placed], ['Lands added because a spell needed them', g.lands], ['Lands the video did not name', g.unnamed_lands], ['Targets the video did not name', g.targets],
       ['Turns nobody mentioned', g.turns_added], ['Spells cast without paying mana', g.without_mana], ['Life totals set to what the video says', c.life], ['Cards moved to where the video says', c.cards]].filter(([, n]) => n);
     const panel = h('section', {class: 'aipanel', 'aria-label': 'How the game was rebuilt'}, h('div', {class: 'jhead'}, h('h3', {}, 'Rebuilt by Forge'), h('button', {class: 'quiet', onclick: () => toggle()}, 'Close')),
       h('p', {}, `Forge's rules played this game again from the ${many(b.plays, 'play')} read in the video, and filled in the triggers, the stack, combat and mana. ${b.fits} went as the video says.`),

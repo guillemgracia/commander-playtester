@@ -11,7 +11,7 @@ import glob, gzip, json, os, random, re, statistics, sys
 from collections import Counter
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "web"))
-KINDS = ("full", "patchy", "casts")
+KINDS = ("full", "patchy", "casts", "nameless")
 
 
 def lines(path):
@@ -120,6 +120,10 @@ def video_game(path, kind, seed=1):
         plays = [p for p in plays if rnd.random() > (1 / 3 if p["action"] == "land" else .1)] if kind == "patchy" else \
                 [{**p, "changes": p["changes"][:1] if p["action"] in ("land", "cast") else [], "life": []} for p in plays if p["action"] in ("land", "cast", "attack")]
     for p in plays: p.pop("_own", None)
+    if kind == "nameless":
+        for p in plays:
+            if p["action"] == "land" and rnd.random() < .5:
+                p.update(cards=[], text=f"{p['seat']} plays a land.", changes=[{**p["changes"][0], "card": ""}] if p["changes"] else [])
     w = t.head.get("winner")
     decks = [{"player": s["name"], "commander": s["commander"], "bracket": None} for s in record["seats"]]
     game = {"tags": {"decks": decks}, "plays": plays, "winner": seats[w] if w is not None else None, "turns": t.head["turns"],

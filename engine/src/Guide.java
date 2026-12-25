@@ -80,7 +80,8 @@ final class Guide {
     /** Whether the last question was answered by the list, not by a guess. */
     boolean told;
 
-    private int inserted, placed, freeMana, guessedTargets, lifeFixes, moveFixes;
+    private Card fetch;                                             // a land just played that the list also sacrifices
+    private int inserted, placed, unnamedLands, freeMana, guessedTargets, lifeFixes, moveFixes;
     private final List<String> remarks = new ArrayList<>();
 
     Guide(JsonObject script, Map<Integer, TreeSet<Integer>> extraLands, Set<Integer> neededBy, boolean mayStartAgain) {
@@ -278,6 +279,8 @@ final class Guide {
         sync();
         if (!game.getStack().isEmpty() && active == null) { return null; }
         if (game.getStack().isEmpty()) {
+            SpellAbility search = crack(p);
+            if (search != null) { return search; }
             check(false);
             if (phase() == PhaseType.END_OF_TURN) { closeTurn(); return null; }
         }
@@ -303,7 +306,7 @@ final class Guide {
             }
             if (s.seat < 0 || seats.get(s.seat).hasLost()) { drop(s, "The player was not in the rebuilt game any more."); continue; }
             boolean empty = game.getStack().isEmpty();
-            if (s.action.equals("other") || s.card().isEmpty()) {
+            if (s.action.equals("other") || s.card().isEmpty() && !s.action.equals("land")) {
                 if (!empty) { return null; }
                 finish(s, "told");
                 continue;
@@ -368,8 +371,19 @@ final class Guide {
     }
 
     private SpellAbility land(Step s, Player p) {
+        if (s.card().isEmpty()) {
+            if (game.getPhaseHandler().getPlayerTurn() != p) { finish(s, "told"); return null; }
+            if (!phase().isMain() || !game.getStack().isEmpty()) { return null; }
+            Card guess = likelyLand(p, searches(s) || s.text.toLowerCase().contains("fetch"));
+            if (guess == null) { finish(s, "told"); return null; }
+            s.cards.clear();
+            s.cards.add(guess.getName());
+            s.notes.add("The video doesn't name this land, so " + guess.getName() + " is a guess.");
+            unnamedLands++;
+        }
         Card c = bring(s, p, s.card(), origin(s, s.card()));
         if (c == null) { return null; }
+        if (searches(s)) { fetch = c; }
         for (SpellAbility sa : c.getAllPossibleAbilities(p, false)) {
             sa.setActivatingPlayer(p);
             if (sa.isLandAbility() && sa.canPlay()) { return sa; }
@@ -380,6 +394,35 @@ final class Guide {
         s.notes.add("Forge allows no land play here, so the land was put onto the battlefield.");
         acting = s;
         finish(s, "adjusted");
+        return null;
+    }
+
+    /** Whether the list says that the player also sacrificed this land to look for another. */
+    private static boolean searches(Step s) {
+        boolean gone = false, found = false;
+        for (Move m : s.moves) {
+            gone |= m.seat == s.seat && m.to.equals("graveyard") && (m.card.isEmpty() || same(m.card, s.card()));
+            found |= m.seat == s.seat && m.from.equals("library") && m.to.equals("battlefield");
+        }
+        return gone && found;
+    }
+
+    private static boolean searches(SpellAbility sa) {
+        return !sa.isManaAbility() && sa.getApi() == ApiType.ChangeZone && "Library".equals(sa.getParam("Origin")) && "Battlefield".equals(sa.getParam("Destination"));
+    }
+
+    /** The search of the land just played, before the table is compared with the list. */
+    private SpellAbility crack(Player p) {
+        Card c = fetch;
+        if (c == null || c.getOwner() != p) { return null; }
+        fetch = null;
+        Card now = game.getCardState(c);
+        if (acting == null || !now.isInPlay()) { return null; }
+        arrange(acting);
+        for (SpellAbility sa : now.getSpellAbilities()) {
+            sa.setActivatingPlayer(p);
+            if (searches(sa) && sa.canPlay() && ComputerUtilCost.canPayCost(sa, p, false)) { return sa; }
+        }
         return null;
     }
 
@@ -678,6 +721,15 @@ final class Guide {
     private SpellAbility guessedLand(Player p) {
         int seat = seat(p);
         if (!extraLands.getOrDefault(seat, new TreeSet<>()).contains(ownTurns[seat]) || !landTurn(seat).add(ownTurns[seat])) { return null; }
+        Card best = likelyLand(p, false);
+        if (best == null) { return null; }
+        for (SpellAbility sa : best.getAllPossibleAbilities(p, true)) { if (sa.isLandAbility()) { return sa; } }
+        return null;
+    }
+
+    /** The land of the deck that helps most to pay for what the list casts later, now in the player's hand. Null when none is left. */
+    private Card likelyLand(Player p, boolean fetch) {
+        int seat = seat(p);
         Set<String> need = new HashSet<>();
         for (Step s : all) {
             if (s.done || s.seat != seat || !s.action.equals("cast")) { continue; }
@@ -695,6 +747,7 @@ final class Guide {
             boolean used = later(p, c) && !c.isBasicLand();
             if (used && playedLater(seat, c)) { continue; }
             int points = used ? 20 : c.isBasicLand() ? 1 : 0; // a land that the list uses without ever playing it is surely one of them
+            if (fetch) { for (SpellAbility sa : c.getSpellAbilities()) { if (searches(sa)) { points += 50; break; } } }
             for (SpellAbility sa : c.getManaAbilities()) {
                 String makes = sa.getManaPart() == null ? "" : sa.getManaPart().getOrigProduced();
                 for (String color : need) { if (makes.contains(color) || makes.contains("Any")) { points += have.contains(color.toLowerCase()) ? 1 : 3; } }
@@ -707,8 +760,7 @@ final class Guide {
             if (away != null) { slip(away, p, ZoneType.Library, MyRandom.getRandom().nextInt(p.getZone(ZoneType.Library).size() + 1)); }
             slip(best, p, ZoneType.Hand, null);
         }
-        for (SpellAbility sa : best.getAllPossibleAbilities(p, true)) { if (sa.isLandAbility()) { return sa; } }
-        return null;
+        return best;
     }
 
     private boolean playedLater(int seat, Card c) {
@@ -1075,6 +1127,7 @@ final class Guide {
         o.add("remarks", new Gson().toJsonTree(remarks));
         JsonObject guesses = new JsonObject();
         guesses.addProperty("lands", extraLands.values().stream().mapToInt(Set::size).sum());
+        guesses.addProperty("unnamed_lands", unnamedLands);
         guesses.addProperty("targets", guessedTargets);
         guesses.addProperty("cards_placed", placed);
         guesses.addProperty("turns_added", inserted);
