@@ -104,7 +104,7 @@ def step(vids):
 
 
 def answer(monkeypatch, game):
-    monkeypatch.setattr(main.llm, "ask", lambda _, prompt, *more: llm.Answer(fix() if "<findings>" in prompt else game, "test"))
+    monkeypatch.setattr(main.llm, "ask", lambda _, prompt, *more, **kw: llm.Answer(fix() if "<findings>" in prompt else game, "test"))
 
 
 def upload(web, **kw):
@@ -198,6 +198,10 @@ def service(url, params, pages, spent=()):
     if url.endswith("/youtube/video"): return Reply(200, {"title": "T", "description": "d", "publishDate": "2026-12-01T00:00:00Z", "channel": {"title": "C"}})
     if url.endswith("/job1"): return Reply(200, {"status": "completed", "content": GAME_TALK})
     if "supadata" in url: return Reply(202, {"jobId": "job1"})
+    if url.endswith("/account.json"): return Reply(200, {"searches_per_month": 250, "total_searches_left": 240})
+    if "serpapi.com" in url: return Reply(200, {"error": "YouTube Video Transcript hasn't returned any results for this query."} if "nothing" in spent else
+                                          {"transcript": [{"start_ms": 61000, "end_ms": 62000, "snippet": GAME_TALK}]})
+    if "getcontentapi.com" in url: return Reply(404) if "nothing" in spent else Reply(200, {"data": {"title": "T", "channel": "C", "content": GAME_TALK, "transcript": [{"start": 61.5, "duration": 2, "text": GAME_TALK}]}})
     if "scrapecreators" in url: return Reply(200, {"transcript": [{"text": GAME_TALK, "startTimeText": "0:01"}]})
     return Reply(200, {"transcript": GAME_TALK})
 
@@ -334,11 +338,11 @@ def test_the_progress_is_shown(web, vids, monkeypatch, services):
     vids.counted.clear()
     step(vids)
     def left(): return {s["label"]: s["credits"] and s["credits"]["left"] for s in web.get("/api/videos").json()["services"]}
-    assert left() == {"TranscriptAPI": None, "Supadata": 70, "ScrapeCreators": 88, "Apify": 3.75}
+    assert left() == {"ContentAPI": None, "TranscriptAPI": None, "Supadata": 70, "ScrapeCreators": 88, "SerpApi": 240, "Apify": 3.75}
     n = len(calls)
     step(vids)
     assert len(calls) == n                                                # not asked at every step
-    spent += ["transcriptapi.com", "supadata", "scrapecreators", "apify"]
+    spent += ["getcontentapi.com", "serpapi.com", "transcriptapi.com", "supadata", "scrapecreators", "apify"]
     upload(web, text="")
     vids.counted.clear()
     main.db.set_setting("videos_credits", {})
@@ -352,7 +356,7 @@ def test_an_update_in_the_middle_of_a_game_loses_nothing(web, vids, monkeypatch,
     vids.stack["transcriptapi_key"] = "k"
     upload(web, text="")
 
-    def cut_off(*_):
+    def cut_off(*_, **kw):
         view = web.get("/api/videos").json()
         assert view["reading"]["id"] == "abcdefghijk" and view["minutes"] == 0
         raise KeyboardInterrupt
@@ -415,7 +419,7 @@ def test_the_judge_sends_the_game_back(web, vids, monkeypatch):
     invented = {**commander, "cards": ["Savannah"], "action": "land"}
     replies = [g, fix(corrections=[one("insert", 3, "then Prof casts Garth one eye", commander), one("insert", 3, "he surely had a savannah there", invented)]), fix()]
 
-    def ask(task, prompt, schema, system=""):
+    def ask(task, prompt, schema, system="", prefer=None):
         asked.append(prompt)
         return llm.Answer(replies.pop(0), "test")
     monkeypatch.setattr(main.llm, "ask", ask)
@@ -433,7 +437,7 @@ def test_the_judge_sends_the_game_back(web, vids, monkeypatch):
 def test_the_judge_keeps_to_its_rounds(web, vids, monkeypatch):
     calls = []
 
-    def ask(task, prompt, schema, system=""):
+    def ask(task, prompt, schema, system="", prefer=None):
         calls.append(1)
         if len(calls) == 1: return llm.Answer(game(), "test")
         raise llm.Blocked("no allowance left")
@@ -451,7 +455,7 @@ def test_a_correction_goes_on_after_an_update(web, vids, monkeypatch):
     g, calls = game(), []
     g["plays"][3] = {**g["plays"][3], "action": "attack", "cards": ["Harabaz Druid"]}
 
-    def cut_off(task, prompt, schema, system=""):
+    def cut_off(task, prompt, schema, system="", prefer=None):
         calls.append(prompt)
         if len(calls) == 1: return llm.Answer(g, "test")
         raise KeyboardInterrupt
@@ -459,7 +463,7 @@ def test_a_correction_goes_on_after_an_update(web, vids, monkeypatch):
     upload(web)
     with pytest.raises(KeyboardInterrupt): step(vids)
     main.db.run("UPDATE videos SET status='waiting'")
-    monkeypatch.setattr(main.llm, "ask", lambda task, prompt, *_: calls.append(prompt) or llm.Answer(fix(), "test"))
+    monkeypatch.setattr(main.llm, "ask", lambda task, prompt, *_, **kw: calls.append(prompt) or llm.Answer(fix(), "test"))
     assert step(vids) and only(web)["status"] == "verified"
     assert all("<findings>" in p for p in calls[1:])                       # it was not read from the start again
 
@@ -516,6 +520,44 @@ def test_better_words_reach_a_saved_list_once(web, vids):
     vids.db.set_setting("videos", {"title_skip": ["booster"]})
     vids.better_words()
     assert vids.config()["title_skip"] == ["booster"]
+    vids.db.set_setting("videos_words", 1)                                # had the first list, not the Spanish words
+    vids.db.set_setting("videos", {"title_words": ["edh", "Mine"], "title_skip": ["booster", "LORE"]})
+    vids.better_words()
+    c = vids.config()
+    assert c["title_words"] == ["edh", "Mine", *v.SPANISH] and c["title_skip"][:2] == ["booster", "LORE"] and "abrimos" in c["title_skip"] and "lore" not in c["title_skip"]
+
+
+def test_spanish_titles():
+    good = lambda t: v.promising({"title": t, "seconds": 4000}, v.DEFAULTS)
+    for t in ("COMMANDER ep.12 | Mazos de alto nivel", "COMMANDER ep.21 | Comandantes de El señor de los anillos ft. Jacky CooLifeGame", "¿Unos Cartones? ep.2 | Lathril, Edgar Markov, Prosper, Atraxa",
+              "La primera partida de IluTV", "COMMANDER ep.35 | Horizontes de Modern III", "Some cardboard boxes? | WITH PATRONS", "Partida de Commander: 4 comandantes nuevos"):
+        assert good(t), t
+    for t in ("Análisis Commander: Dolor Multicolor | Dominaria Unida", "ANALISIS COMMANDER", "Formatos y variaciones de COMMANDER", "Transformamos el Starter Kit Assassin's Creed en COMMANDER",
+              "¿Cómo monto un mazo de COMMANDER?", "¿Unos cartones 1vs1? | MODERN con @aliadeschain", "¿Qué son los niveles de poder en COMMANDER?", "Hoy jugamos: ROOT", "¿Unos cartones? Vol.4 | Oathbreaker: Kaito, Arlinn",
+              "Las mejores cartas de Commander", "¡Un preconstruido con 6 comandantes! | Análisis #MTGxTMNT"):
+        assert not good(t), t
+
+
+@pytest.mark.parametrize("name", ["contentapi", "serpapi"])
+def test_services_with_timed_lines(services, name):
+    _, spent, _ = services
+    one = v.SERVICES[name]("k")
+    assert one.transcript(IDS[0])["text"].startswith("[1:01] I untap")
+    spent.append("nothing")
+    assert one.transcript(IDS[0]) is None
+
+
+def test_a_game_waits_for_a_better_model(web, vids, monkeypatch):
+    tries = []
+
+    def ask(_, prompt, *more, **kw):
+        tries.append(prompt)
+        raise llm.Later("the stand-in failed", time.time() + 999)
+    monkeypatch.setattr(main.llm, "ask", ask)
+    upload(web)
+    upload(web, link="https://youtu.be/bbbbbbbbbbb")
+    while step(vids): pass
+    assert len(tries) == 2 and [x["status"] for x in web.get("/api/videos/list").json()] == ["waiting"] * 2 and not web.get("/api/videos").json()["blocked"]
 
 
 def test_new_words_also_spare_the_ai(web, vids):
@@ -551,7 +593,7 @@ def test_pause_and_stop(web, vids, monkeypatch, services):
 
 def test_a_stop_keeps_what_the_ai_has_done(web, vids, monkeypatch):
     asked = []
-    def ask(_, prompt, *more):
+    def ask(_, prompt, *more, **kw):
         asked.append("<findings>" in prompt)
         if len(asked) == 1: vids.hold("stopped")
         return llm.Answer(fix() if asked[-1] else g, "test")
@@ -659,7 +701,7 @@ def test_a_game_waits_for_its_corrections(web, vids, monkeypatch):
     g = game()
     g["plays"][4]["cards"] = ["Not A Card At All"]
     asked = []
-    def ask(_, prompt, *more):
+    def ask(_, prompt, *more, **kw):
         asked.append("<findings>" in prompt)
         if len(asked) == 2: raise llm.Blocked("limit", time.time() + 99)
         return llm.Answer(fix() if asked[-1] else g, "test")
@@ -687,7 +729,7 @@ def test_what_went_wrong_gets_a_second_chance_once(web, vids, monkeypatch):
     assert vids.db.one("SELECT status FROM videos WHERE id='abcdefghijk'")["status"] == "waiting"
     assert {r["id"][:2]: r["status"] for r in vids.db.all("SELECT id, status FROM videos")} == {"ab": "waiting", "aa": "listed", "bb": "waiting", "cc": "skipped"}
     vids.db.run("DELETE FROM videos WHERE id!='abcdefghijk'")
-    monkeypatch.setattr(main.llm, "ask", lambda *a: pytest.fail("checked again without the AI"))
+    monkeypatch.setattr(main.llm, "ask", lambda *a, **kw: pytest.fail("checked again without the AI"))
     step(vids)
     again = json.loads((vids.matches / "abcdefghijk.json").read_text())
     assert again["plays"] == passed["plays"] and again["made"] == passed["made"]
@@ -702,3 +744,16 @@ def test_sure_games_are_read_first(web, vids, monkeypatch):
     step(vids)
     step(vids)
     assert seen == [True, False]
+
+
+def test_a_game_keeps_its_model_and_says_which(web, vids, monkeypatch):
+    g, wanted = game(), []
+    g["plays"][4]["cards"] = ["Not A Card At All"]
+
+    def ask(_, prompt, schema, system="", prefer=None):
+        wanted.append(prefer)
+        return llm.Answer(fix() if prefer else g, "gemini other" if prefer else "gemini big")
+    monkeypatch.setattr(main.llm, "ask", ask)
+    upload(web)
+    step(vids)
+    assert wanted[:2] == [None, "gemini big"] and "read by gemini big, corrected by gemini other" in only(web)["note"]

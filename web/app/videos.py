@@ -15,6 +15,7 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 import zipfile
 from datetime import date
 from pathlib import Path
@@ -25,7 +26,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from . import corrections, decks as dk, judge, stack
-from .llm import Blocked, Problem
+from .llm import Blocked, Later, Problem
 
 log = logging.getLogger("videos")
 
@@ -99,6 +100,25 @@ class Spent(Exception):
 
 
 SHORT = 600      # seconds until a service that was slow or out of order is asked again
+
+
+def lines(rows):
+    """(second, text) as lines that begin with their time."""
+    return "\n".join(f"[{int(t) // 60}:{int(t) % 60:02}] {x}" for t, x in rows)
+
+
+class ContentAPI:
+    """A transcript in the video's own language is 1 request."""
+    label, site, free = "ContentAPI", "https://getcontentapi.com", "5,000 a month"
+
+    def __init__(self, key):
+        self.key = key
+
+    def transcript(self, vid):
+        data = fetch("https://api.getcontentapi.com/api/v1/youtube/transcript", {"url": watch(vid)}, {"Authorization": f"Bearer {self.key}"})
+        data = data and (data.get("data") or data)
+        return data and {"text": lines((t.get("start") or 0, t["text"]) for t in data.get("transcript") or []) or data.get("content"),
+                         "title": data.get("title"), "channel": data.get("channel")}
 
 
 class TranscriptAPI:
@@ -197,6 +217,25 @@ class ScrapeCreators:
         return data and {"text": "\n".join(f"[{t.get('startTimeText') or ''}] {t['text']}" for t in data.get("transcript") or [])}
 
 
+class SerpApi:
+    """A transcript is 1 search. Without an English one it gives the video's own, so Spanish videos work too."""
+    label, site, free = "SerpApi", "https://serpapi.com", "250 a month"
+
+    def __init__(self, key):
+        self.key = key
+
+    def credits(self):
+        data = fetch("https://serpapi.com/account.json", {"api_key": self.key}, {})
+        return data and {"left": data["total_searches_left"], "of": data["searches_per_month"]}
+
+    def transcript(self, vid):
+        data = fetch("https://serpapi.com/search.json", {"engine": "youtube_video_transcript", "v": vid, "api_key": self.key}, {})
+        if not data or data.get("transcript"): return data and {"text": lines((t.get("start_ms", 0) / 1000, t["snippet"]) for t in data["transcript"] if t.get("snippet"))}
+        why = data.get("error") or ""
+        if why and not re.search("any results|no transcript", why, re.I): raise Spent(f"answered: {why[:200]}", SHORT)
+        return None
+
+
 class Apify:
     """The actor om_kh/youtube-channel-transcripts, about $0.005 per transcript. It can't list a channel without fetching every transcript."""
     label, site, free = "Apify", "https://apify.com/om_kh/youtube-channel-transcripts", "$5 of use a month"
@@ -234,7 +273,8 @@ class Apify:
         raise Spent("gave no transcript and no reason", SHORT)
 
 
-SERVICES = {"transcriptapi": TranscriptAPI, "supadata": Supadata, "scrapecreators": ScrapeCreators, "apify": Apify}
+# ContentAPI has by far the most to give, so it goes first and saves the others for what only they can do: listing channels, and a second opinion
+SERVICES = {"contentapi": ContentAPI, "transcriptapi": TranscriptAPI, "supadata": Supadata, "scrapecreators": ScrapeCreators, "serpapi": SerpApi, "apify": Apify}
 LISTERS = ("transcriptapi", "scrapecreators", "supadata")      # who can list a channel. The ones that give titles go first
 
 
@@ -291,10 +331,15 @@ def looks_like_game(text, title=""):
     return len(text) > 15000 and (has_word(SERIES, title) or len(re.findall(TERMS, text, re.I)) * 1000 / len(text) > 0.7)
 
 
+def bare(text):
+    """Without accents, because titles in capitals often lack them."""
+    return "".join(c for c in unicodedata.normalize("NFD", text.replace("’", "'")) if not unicodedata.combining(c))
+
+
 def has_word(words, title):
-    """Whether one of the words is in the title, also as a plural. A # stands for a number, as in "command zone #"."""
-    title = title.replace("’", "'")
-    return any(re.search(r"(?<!\w)" + re.escape(w.replace("’", "'")).replace(r"\#", r"#?\d+") + r"s?(?!\w)", title, re.I) for w in words)
+    """Whether one of the words is in the title, also as a plural and without its accents. A # stands for a number, as in "command zone #"."""
+    title = bare(title)
+    return any(re.search(r"(?<!\w)" + re.escape(bare(w)).replace(r"\#", r"#?\d+") + r"(?:e?s)?(?!\w)", title, re.I) for w in words)
 
 
 def promising(video, c):
@@ -458,14 +503,22 @@ SKIP = ["command zone #", "cz #", "the command zone |", "command zone live", "ro
         "commander bans", "should be banned", "unban", "bracket system",
         "standard", "modern gameplay", "in modern", "modern discard", "pioneer", "legacy", "premodern", "pauper", "power cube", "peasant cube", "proliferate cube",
         "canadian highlander", "dandân", "riftbound", "flesh and blood", "yugioh gameplay", "red dragon inn", "análisis"]
+# Chosen on 2026-12-25 with the 358 titles of @Infrecuentes. Its casual games are called "¿Unos cartones?", which YouTube translates in some titles.
+SPANISH = ["comandante", "unos cartones", "some cardboard boxes", "a few rounds", "primera partida"]
+SPANISH_SKIP = ["analizamos", "deck analysis", "precon analysis", "decktech", "infreprecon", "formatos", "transformamos", "abrimos", "abriendo", "sobres de", "unboxeo",
+                "¿cómo", "cómo jugar", "cómo construir", "cómo montar", "cómo hacer", "cómo mejorar", "cómo funciona", "cómo escoger", "¿qué es", "¿qué son", "¿cuál", "aprende a jugar",
+                "guía de", "guía para", "consejos", "trucos", "noticias", "mejores cartas", "mejores comandantes", "mejores mazos", "cartas que", "cambios para", "mejoras para", "mejorando",
+                "reseña", "opinión", "entrevista", "tertulia", "directo de preguntas", "lista de baneos", "lista de prohibidas", "baneos", "lore",
+                "1vs1", "1 vs 1", "1v1", "oathbreaker", "gigante de dos cabezas", "gigante de 2 cabezas", "estándar"]
+SKIP += SPANISH_SKIP
 FIRST_SKIP = ["deck tech", "top 5", "top 10", "top ten", "upgrade", "unboxing", "set review", "spoiler", "podcast", "how to build", "ban list", "banned"]      # until then
 TOO_BROAD = ("booster", "banned", "upgrade", "secret lair")
 DEFAULTS = {"channels": ["@TolarianCommunityCollege"], "limit": 5, "daily": False,
-            "title_words": ["commander", "edh", "cedh", "game knights", "shuffle up"],
+            "title_words": ["commander", "edh", "cedh", "game knights", "shuffle up", *SPANISH],
             "title_skip": SKIP,
             "min_plays": 30, "min_ok": 90, "rounds": 2,
             "github_repo": "guillemgracia/commander-playtester", "github_branch": "main", "github_upload": True}
-SECRETS = {"transcriptapi_key": "TRANSCRIPT_API_KEY", "supadata_key": "SUPADATA_API_KEY",
+SECRETS = {"contentapi_key": "CONTENTAPI_KEY", "serpapi_key": "SERPAPI_KEY", "transcriptapi_key": "TRANSCRIPT_API_KEY", "supadata_key": "SUPADATA_API_KEY",
            "scrapecreators_key": "SCRAPECREATORS_API_KEY", "apify_key": "APIFY_TOKEN",
            "github_token": "GITHUB_TOKEN"}
 VARIABLES = {"channels": "VIDEO_CHANNELS", "limit": "VIDEO_LIMIT", "daily": "VIDEO_DAILY", "title_words": "VIDEO_TITLE_WORDS", "title_skip": "VIDEO_TITLE_SKIP",
@@ -489,6 +542,8 @@ class Config(BaseModel):
     github_branch: str | None = Field(None, pattern=r"^[\w./-]+$")
     github_upload: bool | None = None
     # empty removes a key saved in the app, see stack.py
+    contentapi_key: str | None = Field(None, max_length=500)
+    serpapi_key: str | None = Field(None, max_length=500)
     transcriptapi_key: str | None = Field(None, max_length=500)
     supadata_key: str | None = Field(None, max_length=500)
     scrapecreators_key: str | None = Field(None, max_length=500)
@@ -545,6 +600,7 @@ class Videos:
         self.stage = None       # what the AI does with it
         self.reading = None     # when the AI began with the current game
         self.fetching = None    # (id, title) of the video whose transcript is on its way
+        self.later = {}         # video -> until when it waits for a better AI model
         self.closing, self.threads = False, {}
         self.counted = {}       # service -> when its credits were last asked for
         self.asked = set()      # channels the person wants to be listed or looked at now
@@ -563,14 +619,19 @@ class Videos:
         return {**DEFAULTS, **self.db.get_setting("videos", {}), **self.given}
 
     def better_words(self):
-        """Once: puts the list of 2026-12-24 in a saved one. Words the person added stay, and first ones they took out stay out."""
+        """Once each: puts the list of 2026-12-24, and then the Spanish words, in saved ones. Words the person added stay, and first ones they took out stay out."""
+        done = self.db.get_setting("videos_words") or 0
         mine = self.db.get_setting("videos", {})
-        if mine.get("title_skip") is not None and not self.db.get_setting("videos_words"):
+        if mine.get("title_skip") is not None and done < 1:
             had = [w.lower() for w in mine["title_skip"]]
             new = [w for w in SKIP if w not in FIRST_SKIP or w in had]
             new += [w for w in mine["title_skip"] if w.lower() not in (*SKIP, *TOO_BROAD)]
-            self.db.set_setting("videos", {**mine, "title_skip": new[:200]})
-        self.db.set_setting("videos_words", 1)
+            mine["title_skip"] = new[:200]
+        if done < 2:
+            for k, more, most in (("title_words", SPANISH, 100), ("title_skip", SPANISH_SKIP, 200)):
+                if mine.get(k) is not None: mine[k] = [*mine[k], *(w for w in more if w not in [x.lower() for x in mine[k]])][:most]
+            if mine: self.db.set_setting("videos", mine)
+        self.db.set_setting("videos_words", 2)
 
     def second_chance(self):
         """Once, for what went wrong on 2026-12-24: one service said "No transcript" of everything, Spanish games were not recognized,
@@ -721,7 +782,7 @@ class Videos:
     # ----- adding videos
 
     def resume(self):
-        for x in (self.resting, self.tired, self.empty_handed): x.clear()
+        for x in (self.resting, self.tired, self.empty_handed, self.later): x.clear()
         self.state.update(blocked=None, until=0, fetch_blocked=None, fetch_until=0, upload_error=None, upload_after=0)
         self.nudge()
 
@@ -929,11 +990,12 @@ class Videos:
             if not any(f["worth"] for f in new): break      # each round is one of the few requests a day
             if self.held() == "stopped": raise Stopped
             self.stage = f"Correcting what the judge found, round {state['rounds'] + 1}"
-            try: answer = self.llm.ask("videos", corrections.request(asked, state["game"], new[:60]), corrections.schema(SCHEMA))
+            try: answer = self.llm.ask("videos", corrections.request(asked, state["game"], new[:60]), corrections.schema(SCHEMA), prefer=state["model"])
             except Blocked: raise      # the round is still owed, and the draft is kept
             except Problem as e:      # the game is good enough to keep without it
                 stopped = str(e)
                 break
+            if answer.model != state["model"]: state["helper"] = answer.model
             better, used = corrections.apply(state["game"], answer.data, transcript)
             state.update(rounds=state["rounds"] + 1, found=state["found"] + len(new), told=[*state["told"], *(f["key"] for f in new)])
             if used:
@@ -944,7 +1006,8 @@ class Videos:
                     state.update(game=better, corrected=state["corrected"] + used)
             self.save_draft(draft, state)
             if not used: break
-        record["made"] = f"{date.today()} with {state['model']}"
+        made = state["model"] + (f", corrected by {state['helper']}" if state.get("helper") else "")
+        record["made"] = f"{date.today()} with {made}"
         record["check"]["judge"] = {k: state[k] for k in ("rounds", "found", "corrected")}
         good = record["check"]["status"] == "verified"
         self.write((self.matches if good else self.review) / f"{vid}.json", record)
@@ -955,6 +1018,7 @@ class Videos:
         notes = [*record["check"]["problems"], *(f"the judge found a big error: {x}" for x in big)]
         if state["found"]: notes.append(f"the judge asked about {state['found']} {'thing' if state['found'] == 1 else 'things'}, the AI made {state['corrected']} "
                                         f"{'correction' if state['corrected'] == 1 else 'corrections'}")
+        notes.append(f"read by {made}")
         if stopped: notes.append(f"the AI could not go through the judge's findings: {stopped}")
         return "verified" if good else "review", "; ".join(notes)
 
@@ -1132,6 +1196,7 @@ class Videos:
         if self.state["blocked"] and time.time() < self.state["until"]: return False
         begun = {f.stem for f in self.drafts.glob("*.json")}
         rows = [r for r in self.db.all("SELECT * FROM videos WHERE status='waiting'") if r["manual"] or r["by_hand"] or r["id"] in begun or self.read_today() < c["limit"]]
+        rows = [r for r in rows if time.time() >= self.later.get(r["id"], 0)]
         video = min(rows, key=lambda r: (r["id"] not in begun, -r["manual"], -r["by_hand"], not has_word(SERIES, r["title"]), r["added"]), default=None)
         if not video: return False
         self.state.update(blocked=None, until=0)
@@ -1139,6 +1204,10 @@ class Videos:
         self.reading, self.stage = time.time(), "Reading"
         try:
             status, note = self.process(video)
+        except Later as e:      # the others can still be read
+            self.db.run("UPDATE videos SET status='waiting', note=? WHERE id=?", str(e), video["id"])
+            self.later[video["id"]] = e.until
+            return True
         except Blocked as e:
             self.db.run("UPDATE videos SET status='waiting' WHERE id=?", video["id"])
             self.state.update(blocked=str(e), until=e.until or time.time() + 3600)
@@ -1174,7 +1243,7 @@ class Videos:
         return {**{k: self.state[k] for k in ("blocked", "fetch_blocked", "upload_error")}, "searching": bool(self.asked), "services": self.services(),
                 "until": self.state["until"] if self.state["blocked"] else None, "fetch_until": self.state["fetch_until"] if self.state["fetch_blocked"] else None,
                 "hold": self.held(), "fetching": self.fetching and self.fetching[1], "daily_fixed": "daily" in self.given,
-                "stage": self.stage, "waiting_for_tomorrow": self.read_today() >= c["limit"], "minutes": int((time.time() - self.reading) / 60) if self.reading else 0,
+                "stage": self.stage, "model": self.llm.using, "waiting_for_tomorrow": self.read_today() >= c["limit"], "minutes": int((time.time() - self.reading) / 60) if self.reading else 0,
                 "daily": c["daily"], "limit": c["limit"], "read_today": self.read_today(), "channels": self.progress(c),
                 "own": len(self.games("")), "reading": self.db.one("SELECT title, id FROM videos WHERE status='working'")}
 

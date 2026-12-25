@@ -132,7 +132,7 @@ def test_settings(web, vendor):
 
 def test_the_stack_chooses_the_model(web, vendor, monkeypatch):
     use(web, "openai")
-    def given(**kw): monkeypatch.setattr(main.llm, "given", {"vendor": "", "model": "", "custom_url": "", **kw}); return web.get("/api/llm").json()
+    def given(**kw): monkeypatch.setattr(main.llm, "given", {"vendor": "", "model": "", "custom_url": "", "next": "", **kw}); return web.get("/api/llm").json()
     r = given(vendor="Gemini", model="g-1", custom_url="http://pc:1/v1/")
     assert [(t["vendor"], t["model"], bool(t["stack"])) for t in r["tasks"]] == [("gemini", "g-1", True), ("gemini", "g-1", False)]
     assert r["custom_url"] == "http://pc:1/v1" and r["custom_url_stack"] == "CUSTOM_LLM_URL" and r["problems"] == []
@@ -149,3 +149,47 @@ def test_a_used_up_day_says_when_it_ends():
     assert str(e) == "Google Gemini's free limit of 20 requests a day is used up for gemini-4-helium" and 0 < e.until - time.time() <= 86400 and e.until % 86400 == 8 * 3600 + 300
     minute = llm._failure("gemini", 429, text.replace("PerDay", "PerMinute"))
     assert "a minute" in str(minute) and minute.until - time.time() < 61
+
+
+def quota(model): return (429, f"Quota exceeded: requests per day, limit: 20, model: {model}", None)
+
+
+def test_the_next_model_takes_over_until_the_limit_renews(web, vendor):
+    use(web, "gemini")
+    body = {"next": [{"vendor": "openrouter", "model": "x/y:free"}, {"vendor": "openai", "model": "o"}, {"vendor": "gemini", "model": "small"}]}
+    r = web.put("/api/llm", json=body).json()
+    assert [(x["model"], x["ready"], x["paid"]) for x in r["next"]] == [("x/y:free", False, False), ("o", False, True), ("small", True, False)]
+    SCRIPT[:] = [quota("big-1"), (200, '{"n": 1}', "stop"), (200, '{"n": 2}', "stop")]
+    assert main.llm.ask("videos", "x", SCHEMA).model == "gemini small"      # the ones without a key are passed over
+    assert main.llm.ask("videos", "x", SCHEMA).data == {"n": 2} and [r["model"] for r in REQUESTS] == ["big-1", "small", "small"]
+    assert "limit was reached" in web.get("/api/llm").json()["first"]["why"]
+    main.llm.resting["gemini", "big-1"] = (time.time() - 1, "over")         # renewed
+    SCRIPT[:] = [(200, '{"n": 3}', "stop")] * 2
+    assert main.llm.ask("videos", "x", SCHEMA).model == "gemini big-1"
+    assert main.llm.ask("videos", "x", SCHEMA, prefer="gemini small").model == "gemini small"      # a game keeps its model
+    SCRIPT[:] = [quota("big-1"), quota("small")]
+    with pytest.raises(llm.Blocked, match="big-1.*small"): main.llm.ask("videos", "x", SCHEMA)
+    n = len(REQUESTS)
+    with pytest.raises(llm.Blocked): main.llm.ask("videos", "x", SCHEMA)
+    assert len(REQUESTS) == n and main.llm.using is None
+    web.put("/api/llm", json={"next": []})
+    assert not main.llm.resting and web.get("/api/llm").json()["next"] == []
+
+
+def test_a_weak_stand_in_does_not_lose_the_game(web, vendor):
+    use(web, "gemini")
+    web.put("/api/llm", json={"next": [{"vendor": "gemini", "model": "small"}]})
+    SCRIPT[:] = [quota("big-1"), (200, "no", "stop"), (200, "no", "stop")]
+    with pytest.raises(llm.Later, match="better model"): main.llm.ask("videos", "x", SCHEMA)
+
+
+def test_only_free_models_take_over_by_themselves(web, vendor, monkeypatch):
+    use(web, "openai")
+    assert web.get("/api/llm").json()["next"] == []
+    use(web, "gemini")
+    r = web.get("/api/llm").json()
+    assert {x["vendor"] for x in r["next"]} == {"gemini"} and r["next_stack"] is None and main.llm.chain("second") == [("gemini", "big-1")]
+    monkeypatch.setitem(main.llm.given, "next", "openrouter:a/b:free, claude, nobody:x")
+    r = web.get("/api/llm").json()
+    assert [(x["vendor"], x["model"]) for x in r["next"]] == [("openrouter", "a/b:free"), ("claude", main.agent.model)]
+    assert r["next_stack"] == "LLM_FALLBACK" and "nobody:x is not used" in r["problems"][0]

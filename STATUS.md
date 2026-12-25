@@ -19,7 +19,7 @@ Everything is in a testing phase. The match database format, the judge and the p
 | My review | Your own score and notes, for a match or for one step of it |
 | Training data | Every match in one database, `matches.db`, which you can download. A deleted playtest stays in it |
 | Deck chat and suggestions | A Claude chat per deck that sees the deck, its playtests and your collection, and writes suggestions you accept or dismiss |
-| Video games | Turns the transcript of a recorded game into a checked list of plays, with the AI vendor you choose. Works through whole YouTube channels by itself, from their first game to today, and then looks for new videos every day. Can be paused and stopped, and shows how far each video is. The judge sends what breaks the rules or seems to be missing back to the AI, which corrects it with words of the transcript as proof |
+| Video games | Turns the transcript of a recorded game into a checked list of plays, with the AI vendor you choose, and others that take over when its limit is reached. Works through whole YouTube channels by itself, from their first game to today, and then looks for new videos every day. Can be paused and stopped, and shows how far each video is. The judge sends what breaks the rules or seems to be missing back to the AI, which corrects it with words of the transcript as proof |
 | Rebuilt video games | Forge's rules engine plays every checked video game again from its list of plays, and fills in triggers, the stack, combat and mana. The replay then shows that game, with a panel that says what was guessed or corrected, and a switch to the plain list of plays. No AI chooses the plays |
 | Settings | In the app or in `docker-compose.yml`. Keys only as variables in Portainer |
 

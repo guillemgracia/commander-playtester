@@ -31,3 +31,5 @@ i.pass{background:var(--accent)}i.nopass{background:var(--bad)}i.read{background
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .nowbox{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 16px;align-items:center;background:var(--soft);border-radius:10px;padding:14px 16px;margin:12px 0}
 .nowbox>strong{font-size:20px;line-height:1.2;overflow:visible;white-space:normal}.nowbox .row{gap:4px}.nowbox dl,.nowbox p{grid-column:1/-1;margin:0}.nowbox p:empty{display:none}.nowbox dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px}.nowbox dt{color:var(--dim)}.nowbox dd{margin:0;overflow-wrap:anywhere}
+.standins{margin:0;padding-left:22px;display:grid;gap:14px}.standins small{display:block;margin-top:4px}.set small.paid{color:var(--text);font-weight:600}
+.standins .form{padding:0;background:none}.standins .form p:empty{display:none}

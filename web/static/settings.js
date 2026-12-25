@@ -19,7 +19,7 @@ const link = (href, text) => h('a', {href, target: '_blank', rel: 'noreferrer'},
 // Vendor and model for one task. The vendor's own list is loaded when it is needed, so it is never out of date.
 const MODEL_LISTS = {};
 function aiPicker(ai, task) {
-  const vendor = h('select', {id: 'ai-vendor-' + task.id, disabled: !!task.stack}, task !== ai.tasks[0] && h('option', {value: '', selected: task.follows}, 'Same as above'),
+  const vendor = h('select', {id: 'ai-vendor-' + task.id, disabled: !!task.stack}, (task.standIn ? !task.vendor : task !== ai.tasks[0]) && h('option', {value: '', selected: task.follows || !task.vendor}, task.standIn ? 'Choose a vendor' : 'Same as above'),
     ...ai.vendors.map(v => h('option', {value: v.id, selected: !task.follows && v.id === task.vendor}, v.label + (v.ready ? '' : ' (not set up)'))));
   const box = h('div', {}), note = h('p', {class: 'small wide', role: 'status'});
   let model = null;
@@ -57,6 +57,27 @@ function aiPicker(ai, task) {
   }};
 }
 
+// The models that take over when the first one reaches its limit, in order.
+function standIns(ai) {
+  const list = h('ol', {class: 'standins wide'}), add = h('button', {type: 'button', class: 'quiet', onclick: () => { rows.push(row({})); draw(); rows.at(-1).node.querySelector('select').focus(); }}, 'Add a model');
+  let made = 0;
+  const cost = x => x.model && h('small', {class: x.paid ? 'paid' : 'dim'}, (x.paid ? 'Can cost money. ' : '') + x.cost + (x.ready ? '' : '. Its key is not set') + (x.until ? `. ${x.why}, asked again ${when(x.until)}` : ''));
+  const row = x => {
+    const p = aiPicker(ai, {id: 'next-' + made++, label: 'Vendor', standIn: true, vendor: x.vendor, model: x.model, stack: x.vendor && ai.next_stack});
+    const r = {read: p.read, node: h('li', {}, h('div', {class: 'form'}, ...p.rows), cost(x) || h('small', {class: 'dim'}, 'Its cost is shown after saving.'))};
+    const move = by => () => { const i = rows.indexOf(r), to = i + by; if (to < 0 || to >= rows.length) return; rows.splice(i, 1); rows.splice(to, 0, r); draw(); };
+    if (!ai.next_stack) r.node.append(h('div', {class: 'row small'}, h('button', {type: 'button', class: 'link', onclick: move(-1)}, 'Up'), h('button', {type: 'button', class: 'link', onclick: move(1)}, 'Down'),
+      h('button', {type: 'button', class: 'link', onclick: () => { rows.splice(rows.indexOf(r), 1); draw(); }}, 'Remove')));
+    return r;
+  };
+  const draw = () => list.replaceChildren(...rows.map(r => r.node));
+  const rows = ai.next.map(row);
+  draw();
+  return {fixed: !!ai.next_stack, nodes: [h('h4', {}, 'When its limit is reached'), h('p', {class: 'small wide'}, 'The next model with a key takes over, from top to bottom, and the first one goes on when its limit renews. Only models in this list are used, so nothing is paid for unless you add a paid one.'),
+    list, ai.next_stack ? h('p', {class: 'small wide'}, fromStack(ai.next_stack)) : h('div', {class: 'wide'}, add)],
+    read: () => rows.map(r => r.read())};
+}
+
 async function drawSettings() {
   const [c, ai] = await Promise.all([api('/videos/config'), api('/llm')]);
   if (page !== PAGES['#/settings']) return;
@@ -66,6 +87,7 @@ async function drawSettings() {
   const check = (name, label, hint) => h('label', {class: 'check wide'}, h('input', {id: 'set-' + name, name, type: 'checkbox', checked: c[name], disabled: !!c.stack[name]}), h('span', {}, label, said(name, hint)));
   const note = h('p', {class: 'small', role: 'status'}), go = h('button', {}, 'Save settings');
   const pickers = Object.fromEntries(ai.tasks.map(t => [t.id, aiPicker(ai, t)]));
+  const others = standIns(ai);
   const address = h('input', {id: 'set-custom_url', value: ai.custom_url, placeholder: 'http://host.docker.internal:11434/v1', autocomplete: 'off', autocapitalize: 'off', disabled: !!ai.custom_url_stack});
   const form = h('form', {onsubmit: async e => {
     e.preventDefault(); go.disabled = true; note.className = 'small'; note.textContent = '';
@@ -76,13 +98,14 @@ async function drawSettings() {
     }
     try {
       const tasks = Object.fromEntries(Object.entries(pickers).filter(([, p]) => !p.fixed).map(([k, p]) => [k, p.read()]).filter(([, t]) => t !== undefined));
-      const open = Object.values(pickers).filter(p => !p.fixed).length > Object.keys(tasks).length;
+      const next = others.fixed ? [] : others.read();
+      const open = Object.values(pickers).filter(p => !p.fixed).length > Object.keys(tasks).length || next.includes(undefined);
       await api('/videos/config', 'PUT', body);
-      await api('/llm', 'PUT', {tasks, ...!ai.custom_url_stack && {custom_url: address.value}});
+      await api('/llm', 'PUT', {tasks, ...!others.fixed && {next: next.filter(Boolean)}, ...!ai.custom_url_stack && {custom_url: address.value}});
       for (const k in MODEL_LISTS) delete MODEL_LISTS[k];
       await refresh(true);
       await drawSettings();
-      const saved = $('#set-note'); if (saved) saved.textContent = open ? 'Saved. The AI model is unchanged: pick the vendor again and choose its model.' : 'Saved';
+      const saved = $('#set-note'); if (saved) saved.textContent = open ? 'Saved, except for an AI vendor without a model: pick the vendor again and choose its model.' : 'Saved';
     } catch (x) { note.className = 'bad small'; note.textContent = x.message; go.disabled = false; }
   }},
     h('section', {}, h('h3', {}, 'YouTube games'), h('div', {class: 'form'},
@@ -96,7 +119,9 @@ async function drawSettings() {
       ...c.services.map(s => keyRow(c, s.key, s.label + ' key', ['Free: ' + s.free + '. ', link(s.site, 'Get a key')])))),
     h('section', {}, h('h3', {}, 'AI models'), h('div', {class: 'form'},
       ...ai.tasks.flatMap(t => pickers[t.id].rows),
+      h('small', {class: 'wide ' + (ai.first.paid ? 'paid' : 'dim')}, (ai.first.paid ? 'Can cost money. ' : '') + ai.first.cost + (ai.first.until ? `. ${ai.first.why}, asked again ${when(ai.first.until)}` : '')),
       h('p', {class: 'small dim wide'}, 'Pick a long-context model for transcripts: a game is about 30,000 tokens to read and up to as many to write. The deck chat always uses Claude.'),
+      ...others.nodes,
       h('h4', {}, 'Keys'),
       keyRow(ai, 'claude_token', 'Claude plan token', ['Run "claude setup-token" on a computer with Claude Code. The deck chat uses it too.'], true),
       keyRow(ai, 'anthropic_key', 'Or an Anthropic API key', ['Billed per use. The plan token goes first.'], true),
@@ -195,7 +220,7 @@ function nowBox(v) {
   const set = state => () => act(async () => { await api('/videos/hold', 'PUT', {state}); const daily = $('#set-daily'); if (!state && daily && !daily.disabled) daily.checked = true; }), off = !v.daily && !v.searching, left = v.channels.reduce((a, x) => a + x.to_fetch, 0), read = v.channels.reduce((a, x) => a + x.to_read, 0);
   const title = v.hold === 'stopped' ? 'Stopped' : v.hold === 'paused' ? 'Paused' : v.fetch_blocked ? 'Waiting for free transcripts' : v.fetching ? 'Fetching transcripts' : v.searching ? 'Listing the channels' : off ? 'Not started' : left ? 'Fetching transcripts' : 'Watching for new videos';
   const fetch = v.hold ? (v.fetching ? `Finishing ${v.fetching}` : 'Nothing is fetched. Everything so far is kept.') : v.fetch_blocked ? `${v.fetch_blocked}. The app tries again by itself, next ${when(v.fetch_until)}.` : v.fetching || (off ? 'Start works through your channels, from their first game to today.' : left ? `${many(left, 'transcript')} to go` : 'All transcripts are here. New videos are looked for every day.');
-  const ai = v.reading ? `${v.stage}: ${v.reading.title || v.reading.id}, ${v.minutes} min` : v.hold === 'stopped' ? 'Stopped too' : v.blocked ? `Paused: ${v.blocked}. Tries again ${when(v.until)}.` : !read ? 'Nothing to read' : v.waiting_for_tomorrow ? `Goes on tomorrow with ${many(read, 'game')}` : `${many(read, 'game')} to read`;
+  const ai = v.reading ? `${v.stage}: ${v.reading.title || v.reading.id}, ${v.minutes} min${v.model ? ', with ' + v.model : ''}` : v.hold === 'stopped' ? 'Stopped too' : v.blocked ? `Paused: ${v.blocked}. Tries again ${when(v.until)}.` : !read ? 'Nothing to read' : v.waiting_for_tomorrow ? `Goes on tomorrow with ${many(read, 'game')}` : `${many(read, 'game')} to read`;
   return h('div', {class: 'nowbox'}, h('strong', {role: 'status'}, title), h('div', {class: 'row'},
       v.hold || off ? !(off && !v.hold && v.daily_fixed) && h('button', {onclick: set('')}, v.hold === 'paused' ? 'Resume' : 'Start') : h('button', {onclick: set('paused')}, 'Pause'),
       v.hold !== 'stopped' && !(off && !v.hold) && h('button', {class: 'quiet', onclick: set('stopped')}, 'Stop')),

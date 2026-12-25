@@ -2,6 +2,8 @@
 
 Claude runs through Claude Code, so the owner's plan works. Every other vendor is reached through the chat completions API that OpenAI
 started and the rest copied, which also covers programs on the person's own PC such as Ollama.
+
+When the model that reads the transcripts reaches its limit, the next one of the person's list takes over until the limit renews.
 """
 import asyncio
 import json
@@ -27,19 +29,26 @@ log = logging.getLogger("llm")
 TASKS = {"videos": "Reads the transcripts"}
 CLAUDE = "claude"
 VENDORS = {     # formats: how to ask for JSON, best first
-    "openai": {"label": "OpenAI", "url": "https://api.openai.com/v1", "site": "https://platform.openai.com/api-keys", "env": "OPENAI_API_KEY"},
+    "openai": {"label": "OpenAI", "url": "https://api.openai.com/v1", "site": "https://platform.openai.com/api-keys", "env": "OPENAI_API_KEY",
+               "cost": "Paid per use"},
     "gemini": {"label": "Google Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai", "site": "https://aistudio.google.com/apikey",
-               "env": "GEMINI_API_KEY"},
-    "openrouter": {"label": "OpenRouter", "url": "https://openrouter.ai/api/v1", "site": "https://openrouter.ai/settings/keys", "env": "OPENROUTER_API_KEY"},
+               "env": "GEMINI_API_KEY", "cost": "Free every day up to a limit of each model. Paid if you turned billing on at Google"},
+    "openrouter": {"label": "OpenRouter", "url": "https://openrouter.ai/api/v1", "site": "https://openrouter.ai/settings/keys", "env": "OPENROUTER_API_KEY",
+                   "cost": "Paid per use, except the models that end in :free"},
     "deepseek": {"label": "DeepSeek", "url": "https://api.deepseek.com", "site": "https://platform.deepseek.com/api_keys", "env": "DEEPSEEK_API_KEY",
-                 "formats": ("json_object", None)},
-    "mistral": {"label": "Mistral", "url": "https://api.mistral.ai/v1", "site": "https://console.mistral.ai/api-keys", "env": "MISTRAL_API_KEY"},
-    "custom": {"label": "Another service, or a model on your PC", "url": None, "site": None, "env": "CUSTOM_LLM_KEY"},
+                 "formats": ("json_object", None), "cost": "Paid per use"},
+    "mistral": {"label": "Mistral", "url": "https://api.mistral.ai/v1", "site": "https://console.mistral.ai/api-keys", "env": "MISTRAL_API_KEY",
+                "cost": "Paid per use"},
+    "custom": {"label": "Another service, or a model on your PC", "url": None, "site": None, "env": "CUSTOM_LLM_KEY",
+               "cost": "Free on your own PC. Another service may charge"},
 }
+CLAUDE_COST = "Counts toward your Claude plan. Paid per use with an API key"
+# Who takes over while the person has no list of their own: only models of the vendor in use that Google gives for free, each with its own daily limit
+NEXT = {"gemini": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]}
 FORMATS = ("json_schema", "json_object", None)
 SECRETS = {"claude_token": "CLAUDE_CODE_OAUTH_TOKEN", "anthropic_key": "ANTHROPIC_API_KEY", **{f"{k}_key": v["env"] for k, v in VENDORS.items()}}
 CLAUDE_KEYS = ("claude_token", "anthropic_key")
-VARIABLES = {"vendor": "LLM_VENDOR", "model": "LLM_MODEL", "custom_url": "CUSTOM_LLM_URL"}      # vendor and model are for the first task
+VARIABLES = {"vendor": "LLM_VENDOR", "model": "LLM_MODEL", "custom_url": "CUSTOM_LLM_URL", "next": "LLM_FALLBACK"}      # vendor and model are for the first task
 ADDRESS = re.compile(r"https?://[^\s/]")
 NOT_CHAT = re.compile(r"embed|whisper|tts|audio|realtime|transcri|speech|image|dall-e|sora|veo|imagen|moderation|ocr|rerank|lyria|aqa", re.I)
 TOO_LONG = 2400     # seconds for one answer
@@ -56,6 +65,10 @@ class Blocked(Problem):
         self.until = until
 
 
+class Later(Blocked):
+    """A model that stands in cannot do this one, so it waits for a better one. Others may go on."""
+
+
 @dataclass
 class Answer:
     data: dict
@@ -70,6 +83,7 @@ class Choice(BaseModel):
 
 class Settings(BaseModel):
     tasks: dict[str, Choice | None] = {}      # null: follow the first task
+    next: list[Choice] | None = Field(None, max_length=10)      # who takes over at a limit, in this order. Only for the first task
     custom_url: str | None = Field(None, max_length=500)
     keys: dict[str, str] = {}      # empty removes one saved in the app, see stack.py
 
@@ -79,6 +93,8 @@ class LLM:
         self.db, self.agent = db, agent
         self.stack, self.given = stack.read(SECRETS), stack.read(VARIABLES)
         self.on_change = []      # called after the settings change
+        self.resting = {}        # (vendor, model) -> (until, why)
+        self.using = None        # the model that is answering now
         self.apply_claude()
 
     # ----- settings
@@ -108,6 +124,37 @@ class LLM:
         if vendor != CLAUDE and vendor not in VENDORS or vendor != CLAUDE and not self.given["model"]: return None
         return {"vendor": vendor, "model": self.given["model"] or self.agent.model}
 
+    def listed(self):
+        """([choice], [problem]) from LLM_FALLBACK, written as vendor:model, vendor:model."""
+        good, bad = [], []
+        for text in stack.words(self.given["next"]):
+            vendor, _, model = text.partition(":")
+            vendor, model = vendor.strip().lower(), model.strip()
+            if vendor == CLAUDE or vendor in VENDORS and model: good.append({"vendor": vendor, "model": model or self.agent.model})
+            else: bad.append(f"LLM_FALLBACK: {text} is not used. Write it as vendor:model, with one of {', '.join([CLAUDE, *VENDORS])}")
+        return good, bad
+
+    def after(self):
+        """The choices that take over from the first task's model, in order."""
+        first = self.choice(next(iter(TASKS)))
+        rows = self.listed()[0] or self.db.get_setting("llm_next")
+        if rows is None: rows = [{"vendor": first[0], "model": m} for m in NEXT.get(first[0], [])]
+        return [r for r in rows if (r["vendor"], r["model"]) != first]
+
+    def chain(self, task):
+        rows = self.after() if task == next(iter(TASKS)) else []
+        return list(dict.fromkeys([self.choice(task), *((r["vendor"], r["model"]) for r in rows)]))
+
+    def cost(self, vendor, model):
+        """(whether it can cost money, in words)"""
+        if vendor == "openrouter" and model.endswith(":free"): return False, "Free, up to a number of requests a day"
+        return vendor not in ("gemini", "custom") and not (vendor == CLAUDE and self.secret("claude_token")), CLAUDE_COST if vendor == CLAUDE else VENDORS[vendor]["cost"]
+
+    def row(self, vendor, model):
+        until, why = self.resting.get((vendor, model), (0, None))
+        paid, cost = self.cost(vendor, model)
+        return {"vendor": vendor, "model": model, "ready": self.ready(vendor), "paid": paid, "cost": cost, **({"until": until, "why": why} if until > time.time() else {"until": None, "why": None})}
+
     def problems(self):
         """What the stack gives and the app cannot use."""
         out, vendor, url = [], self.given["vendor"].lower(), self.given["custom_url"]
@@ -115,7 +162,7 @@ class LLM:
         elif vendor and not self.fixed(): out.append("LLM_VENDOR is not used: LLM_MODEL is missing")
         elif self.given["model"] and not vendor: out.append("LLM_MODEL is not used: LLM_VENDOR is missing")
         if url and not ADDRESS.match(url): out.append("CUSTOM_LLM_URL is not used: it must start with http:// or https://")
-        return out
+        return out + self.listed()[1]
 
     def own_url(self):
         url = self.given["custom_url"].rstrip("/")
@@ -133,13 +180,15 @@ class LLM:
         return {"tasks": [{"id": t, "label": label, "vendor": self.choice(t)[0], "model": self.choice(t)[1], "follows": i > 0 and t not in chosen,
                            "stack": "LLM_VENDOR and LLM_MODEL" if i == 0 and self.fixed() else None}
                           for i, (t, label) in enumerate(TASKS.items())],
-                "vendors": [{"id": CLAUDE, "label": "Claude", "site": None, "ready": self.ready(CLAUDE)},
-                            *({"id": k, "label": v["label"], "site": v["site"], "ready": self.ready(k)} for k, v in VENDORS.items())],
+                "first": self.row(*self.choice(next(iter(TASKS)))), "next": [self.row(r["vendor"], r["model"]) for r in self.after()],
+                "next_stack": VARIABLES["next"] if self.listed()[0] else None,
+                "vendors": [{"id": CLAUDE, "label": "Claude", "site": None, "ready": self.ready(CLAUDE), "cost": CLAUDE_COST},
+                            *({"id": k, "label": v["label"], "site": v["site"], "ready": self.ready(k), "cost": v["cost"]} for k, v in VENDORS.items())],
                 "custom_url": self.url("custom"), "custom_url_stack": VARIABLES["custom_url"] if self.own_url() else None,
                 "problems": self.problems(), "secrets": stack.public(self.db, self.stack, SECRETS)}
 
     def configure(self, body):
-        for task, c in body.tasks.items():
+        for task, c in [*body.tasks.items(), *((next(iter(TASKS)), c) for c in body.next or [])]:
             if task not in TASKS or c and c.vendor != CLAUDE and c.vendor not in VENDORS: raise dk.DeckError("The app does not know that AI")
         url = (body.custom_url or "").strip().rstrip("/")
         if url and not ADDRESS.match(url): raise dk.DeckError("The address must start with http:// or https://")
@@ -149,6 +198,8 @@ class LLM:
         if body.tasks:
             new = {**self.db.get_setting("llm", {}), **{t: c and c.model_dump() for t, c in body.tasks.items()}}
             self.db.set_setting("llm", {t: c for t, c in new.items() if c})
+        if body.next is not None and not self.listed()[0]: self.db.set_setting("llm_next", [c.model_dump() for c in body.next])
+        self.resting.clear()
         self.apply_claude()
         for f in self.on_change: f()
 
@@ -170,9 +221,35 @@ class LLM:
 
     # ----- asking
 
-    def ask(self, task, prompt, schema, system=""):
-        """An Answer whose data fits the JSON schema. Blocks for minutes, so never call it from a request."""
-        vendor, model = self.choice(task)
+    def ask(self, task, prompt, schema, system="", prefer=None):
+        """An Answer whose data fits the JSON schema. Blocks for minutes, so never call it from a request.
+
+        `prefer` is the model of an earlier Answer: it goes first if it can, so that one game is read by one model.
+        """
+        chain, stuck, weak = self.chain(task), [], None
+        if prefer: chain.sort(key=lambda c: _name(*c) != prefer)
+        for vendor, model in chain:
+            until, why = self.resting.get((vendor, model), (0, None))
+            if time.time() < until:
+                stuck.append(Blocked(why, until))
+                continue
+            self.using = _name(vendor, model)
+            try: return self._ask(vendor, model, prompt, schema, system)
+            except Blocked as e:
+                stuck.append(e)
+                if len(chain) == 1: raise
+                if self.ready(vendor): self.resting[vendor, model] = (e.until or time.time() + 3600, str(e))
+                log.warning("%s cannot be used now: %s", self.using, e)
+            except Problem as e:      # of a model that stands in, it says nothing about the game
+                if not stuck: raise
+                weak = e
+                log.warning("%s could not stand in: %s", self.using, e)
+            finally: self.using = None
+        until = min((e.until or time.time() + 3600 for e in stuck if e.until or not weak), default=time.time() + 3600)
+        if weak: raise Later(f"It waits for a better model, because the one that stood in failed: {weak}", until)
+        raise Blocked("; ".join(dict.fromkeys(map(str, stuck))), until)
+
+    def _ask(self, vendor, model, prompt, schema, system):
         if not self.ready(vendor):
             raise Blocked("Reading needs your Claude account. Set CLAUDE_CODE_OAUTH_TOKEN in Portainer" if vendor == CLAUDE else f"Set {VENDORS[vendor]['env']} in Portainer"
                           if vendor != "custom" else "Add the address of your own AI service in the settings")
@@ -180,7 +257,7 @@ class LLM:
             data, usage = asyncio.run(self._claude(model, prompt, schema, system))
         else:
             data, usage = self._other(vendor, model, prompt, schema, system)
-        return Answer(data, model if vendor == CLAUDE else f"{vendor} {model}", usage)
+        return Answer(data, _name(vendor, model), usage)
 
     async def _claude(self, model, prompt, schema, system):
         """Claude Code runs without any tool: it only reads and answers."""
@@ -296,17 +373,24 @@ class LLM:
             return "".join(parts), usage
 
 
+def _name(vendor, model):
+    """How a model is called in an Answer and in the records of the games."""
+    return model if vendor == CLAUDE else f"{vendor} {model}"
+
+
 def _wait(r):
     """(seconds the vendor asks to wait or None, whether a limit of the day is used up)"""
     text, after = r.text, r.headers.get("Retry-After", "")
     told = re.search(r'"retryDelay":\s*"([\d.]+)s"|retry in ([\d.]+)s\b', text)
-    return int(after) if after.isdigit() else float(told[1] or told[2]) if told else None, r.status_code == 429 and bool(re.search("PerDay|per day", text))
+    return int(after) if after.isdigit() else float(told[1] or told[2]) if told else None, r.status_code == 429 and bool(re.search("PerDay|per.day", text))
 
 
 def _limit(who, text, said):
     """Blocked, with which limit it was and when it ends, as Google tells it."""
     ids, most, model = re.findall(r'"quotaId":\s*"([^"]+)"', text), re.search(r"limit: (\d+)", text), re.search(r"model: ([\w.-]+)", text)
-    if not ids: return Blocked(f"{who}'s limit was reached: {said}")
+    if not ids:
+        ends = re.search(r'"X-RateLimit-Reset":\s*"?(\d{13})\b', text)      # OpenRouter, in milliseconds
+        return Blocked(f"{who}'s limit was reached: {said}", int(ends[1]) / 1000 if ends else None)
     log.warning("%s limit: %s", who, text[:3000])
     daily = any("PerDay" in i for i in ids)
     kind = ("requests" if any("Request" in i for i in ids) else "tokens") + (" a day" if daily else " a minute")
