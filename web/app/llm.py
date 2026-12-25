@@ -6,7 +6,7 @@ started and the rest copied, which also covers programs on the person's own PC s
 When the model that reads the transcripts reaches its limit, the next one of the person's list takes over until the limit renews.
 
 With GATEWAY_URL none of that is used, except for Claude in the deck chat: the app asks the gateway for a purpose, such as "transcripts",
-and the gateway decides which model answers and which one takes over. It is Bifrost, see gateway/README.md.
+and the gateway decides which model answers and which one takes over. It is Bifrost, and the Home Network project keeps its stack.
 """
 import asyncio
 import json
