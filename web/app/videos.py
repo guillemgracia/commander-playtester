@@ -604,7 +604,7 @@ VERDICT = f"""CASE WHEN v.status='review' THEN 0 WHEN v.status='verified' THEN v
 JUDGED = "videos v LEFT JOIN judgements j ON j.match_id='video:' || v.id"
 
 
-BLOCKS = {"read": ("blocked", "until"), "rebuild": ("again_blocked", "again_until")}      # where each stage keeps why it waits, and until when
+BLOCKS = {"read": ("blocked", "until", "renews"), "rebuild": ("again_blocked", "again_until", "again_renews")}      # where each stage keeps why it waits, until when, and when the limit a day of the first model renews
 
 
 class Verdict:
@@ -663,7 +663,7 @@ class Videos:
             f.mkdir(parents=True, exist_ok=True)
         self.stack = stack.read(SECRETS)
         self.given, self.problems = stack.settings(VARIABLES, Config, lists=LISTS)
-        self.state = {"blocked": None, "until": 0, "fetch_blocked": None, "fetch_until": 0, "upload_error": None, "upload_after": 0, "again_blocked": None, "again_until": 0}
+        self.state = {"blocked": None, "until": 0, "fetch_blocked": None, "fetch_until": 0, "upload_error": None, "upload_after": 0, "again_blocked": None, "again_until": 0, "renews": None, "again_renews": None}
         self.resting = {}       # service -> (until, why)
         self.tired = {}         # service -> how often in a row it had to rest
         self.refused = set()    # videos YouTube refused to a service: others go first, because it may be only these
@@ -903,7 +903,7 @@ class Videos:
 
     def resume(self):
         for x in (self.resting, self.tired, self.empty_handed, self.refused, self.later, self.slow): x.clear()
-        self.state.update(blocked=None, until=0, fetch_blocked=None, fetch_until=0, upload_error=None, upload_after=0, again_blocked=None, again_until=0)
+        self.state.update(blocked=None, until=0, fetch_blocked=None, fetch_until=0, upload_error=None, upload_after=0, again_blocked=None, again_until=0, renews=None, again_renews=None)
         self.nudge()
 
     def add(self, video, status, **more):
@@ -1109,9 +1109,9 @@ class Videos:
             e.began = began
             raise
         self.slow.pop(kind, None)
-        blocked, until = BLOCKS[kind]
+        blocked, until, renews = BLOCKS[kind]
         if self.state[blocked]:
-            self.state.update({blocked: None, until: 0})
+            self.state.update({blocked: None, until: 0, renews: None})
             self.nudge()
         return answer
 
@@ -1164,14 +1164,19 @@ class Videos:
             if getattr(e, "began", time.time()) >= since: n, since = n + 1, time.time()
             self.slow[kind] = (n, since)
         if n < 3: return True
-        blocked, until = BLOCKS[kind]
-        self.state.update({blocked: f"{e}, {n} times in a row", until: time.time() + min(1800 * 2 ** (n - 3), 4 * 3600)})
+        blocked, until, renews = BLOCKS[kind]
+        self.state.update({renews: None, blocked: f"{e}, {n} times in a row", until: time.time() + min(1800 * 2 ** (n - 3), 4 * 3600)})
         return False
 
     def block(self, kind, e):
-        blocked, until = BLOCKS[kind]
-        self.state.update({blocked: str(e), until: e.until or time.time() + 3600})
+        blocked, until, renews = BLOCKS[kind]
+        self.state.update({blocked: str(e), until: e.until or time.time() + 3600, renews: getattr(e, "renews", None)})
         if getattr(e, "daily", False): self.db.set_setting("videos_scarce", time.time())
+
+    def rests(self, kind):
+        """Whether this stage waits. When its time is over, one game tries, and the others wait until a model has answered it."""
+        blocked, until, _ = BLOCKS[kind]
+        return bool(self.state[blocked]) and (time.time() < self.state[until] or any(w["kind"] == kind for w in self.work.copy().values()))
 
     def take(self, kind, choose, stage):
         """The next game for this thread, which no other thread gets, or None."""
@@ -1206,9 +1211,8 @@ class Videos:
         return time.time() < self.db.get_setting("videos_scarce", 0) + SCARCE
 
     def rebuild_next(self, c):
-        if time.time() < self.state["again_until"]: return False
-
         def choose():
+            if self.rests("rebuild"): return None
             video = self.next_failed(c)
             if video and video["counts"] and self.scarce() and self.readable(c): return None      # a first reading is one request, this is several
             if video and video["counts"]: self.count("videos_rebuilt", 1)
@@ -1573,7 +1577,7 @@ class Videos:
 
     def readable(self, c):
         """The transcripts that the AI may read now."""
-        if self.state["blocked"] and time.time() < self.state["until"]: return []
+        if self.rests("read"): return []
         drafts, free = {f.stem for f in self.drafts.glob("*.json")}, self.read_today() < c["limit"]
         return [r for r in self.db.all("SELECT * FROM videos WHERE status='waiting'")
                 if r["id"] not in drafts and time.time() >= self.later.get(r["id"], 0) and (r["manual"] or r["by_hand"] or free)]
@@ -1642,7 +1646,7 @@ class Videos:
                 "hold": self.held(), "fetching": self.fetching and self.fetching[1], "daily_fixed": "daily" in self.given,
                 "daily": c["daily"], "limit": c["limit"], "read_today": self.read_today(), "waiting_for_tomorrow": self.read_today() >= c["limit"], "channels": self.progress(c),
                 "own": len(self.games("")), "rebuilds": c["rebuilds"], "nearly_empty": len(self.nearly_empty()), "rebuilt_today": self.rebuilt_today(), "again_until": self.state["again_until"] if self.state["again_blocked"] else None,
-                "work": self.at_work(), "parallel": c["parallel"]}
+                "renews": self.state["renews"], "again_renews": self.state["again_renews"], "work": self.at_work(), "parallel": c["parallel"]}
 
 
 def routes(videos):

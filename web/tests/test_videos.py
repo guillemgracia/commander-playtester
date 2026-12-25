@@ -762,6 +762,34 @@ def test_another_answer_ends_a_pause(web, vids, monkeypatch):
     assert not vids.state["blocked"] and vids.next_try is not None
 
 
+def test_one_game_tries_after_a_limit(web, vids, monkeypatch):
+    queue(vids, "abcd")
+    asked = []
+
+    def limit(*_, **kw):
+        asked.append(1)
+        time.sleep(.1)
+        e = llm.Blocked("used up", time.time() + 99)
+        e.daily, e.renews = True, time.time() + 9999
+        raise e
+    monkeypatch.setattr(main.llm, "ask", limit)
+    v.Videos.step(vids, "read")
+    now = web.get("/api/videos").json()
+    assert now["blocked"] == "used up" and now["renews"] > now["until"] and not v.Videos.step(vids, "read")
+    for _ in range(2):
+        vids.state["until"] = 0                                            # the time is over
+        threads, out = side_by_side(vids, "read", 4)
+        for t in threads: t.join(5)
+        assert out == [False] * 4 and vids.state["until"] > time.time()
+    assert len(asked) == 3 and vids.read_today() == 0                      # one game each time, and none of them counts
+    vids.state["until"] = 0
+    answer(monkeypatch, game())
+    assert v.Videos.step(vids, "read") and vids.state["blocked"] is None and vids.state["renews"] is None
+    threads, out = side_by_side(vids, "read", 3)
+    for t in threads: t.join(5)
+    assert out == [True] * 3 and vids.read_today() == 4
+
+
 def test_only_so_many_threads_work(web, vids, monkeypatch):
     ran = []
     monkeypatch.setattr(vids, "step", lambda kind: ran.append(threading.current_thread().name))

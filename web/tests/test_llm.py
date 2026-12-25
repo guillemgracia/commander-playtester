@@ -246,7 +246,7 @@ def test_a_limit_a_minute_is_a_short_wait(web, vendor, gateway, monkeypatch):
     main.llm.ask("videos", "x", SCHEMA)
     assert wait(minute) == 65
     monkeypatch.setattr(main.llm, "limits", {})
-    assert wait(refusal(429, "Quota exceeded: requests per day")) == 3600
+    assert wait(refusal(429, "Quota exceeded: requests per day")) == llm.PROBE
     monkeypatch.setattr(main.llm, "limits", {})
     assert [wait(refusal(503, "overloaded")) for _ in range(3)] == [65, 300, 3600]
 
@@ -268,7 +268,7 @@ def test_a_limit_a_day_waits_as_long_as_the_vendor_says(web, vendor, gateway, mo
     text = "You exceeded your current quota. " * 12 + "\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-x\nPlease retry in 17h50m3.2s."
     SCRIPT[:] = [(429, json.dumps({"error": {"message": text}, "extra_fields": {"retry_after_ms": 300000}}), "raw")]
     with pytest.raises(llm.Blocked, match=r"free quota is used up \(20 requests a day for gemini-x\)") as e: main.llm.ask("videos", "x", SCHEMA)
-    assert e.value.daily and 17.8 * 3600 < e.value.until - time.time() < 17.9 * 3600
+    assert e.value.daily and 17.8 * 3600 < e.value.renews - time.time() < 17.9 * 3600 and 2690 < e.value.until - time.time() <= llm.PROBE      # a fallback may work sooner
     assert [llm._asked_wait(f"Please retry in {t}") for t in ("39.5s", "2m3s", "850ms", "1h")] == [39.5, 123, 0, 3600]
 
 

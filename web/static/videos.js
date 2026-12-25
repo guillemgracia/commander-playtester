@@ -90,9 +90,9 @@ function nowBox(v) {
   const fetch = v.hold ? (v.fetching ? `Finishing ${v.fetching}` : 'Nothing is fetched. Everything so far is kept.') : v.fetch_blocked ? `${v.fetch_blocked}. The app tries again by itself, next ${when(v.fetch_until)}.` : v.fetching || (off ? 'Start works through your channels, from their first game to today.' : left ? `${many(left, 'transcript')} to go` : 'All transcripts are here. New videos are looked for every day.');
   // The games in one stage, or why there are none.
   const at = (kind, idle) => { const w = v.work.filter(x => x.kind === kind); return w.length ? h('ul', {class: 'atwork'}, ...w.map(x => h('li', {}, x.title, h('small', {class: 'dim'}, ` ${kind === 'rebuild' ? x.stage + ', ' : ''}${x.minutes} min${x.model ? ', with ' + x.model : ''}`)))) : idle; };
-  const waits = (why, until) => why && `Paused: ${why}. Continues ${when(until)}.`, stopped = v.hold === 'stopped' && 'Stopped too';
-  const ai = at('read', stopped || waits(v.blocked, v.until) || (!read ? 'Nothing to read' : v.waiting_for_tomorrow ? `Goes on tomorrow with ${many(read, 'game')}` : `${many(read, 'game')} to read`));
-  const check = at('check', stopped || 'Nothing to check'), again = at('rebuild', stopped || waits(v.again_blocked, v.again_until) || 'No game at work');
+  const waits = (why, until, renews) => why && `Paused: ${why}${renews ? ` until ${when(renews)}, and no fallback answered` : ''}. Tries again ${when(until)}.`, stopped = v.hold === 'stopped' && 'Stopped too';
+  const ai = at('read', stopped || waits(v.blocked, v.until, v.renews) || (!read ? 'Nothing to read' : v.waiting_for_tomorrow ? `Goes on tomorrow with ${many(read, 'game')}` : `${many(read, 'game')} to read`));
+  const check = at('check', stopped || 'Nothing to check'), again = at('rebuild', stopped || waits(v.again_blocked, v.again_until, v.again_renews) || 'No game at work');
   return h('div', {class: 'nowbox'}, h('strong', {role: 'status'}, title), h('div', {class: 'row'},
       v.hold || off ? !(off && !v.hold && v.daily_fixed) && h('button', {onclick: set('')}, v.hold === 'paused' ? 'Resume' : 'Start') : h('button', {onclick: set('paused')}, 'Pause'),
       v.hold !== 'stopped' && !(off && !v.hold) && h('button', {class: 'quiet', onclick: set('stopped')}, 'Stop')),

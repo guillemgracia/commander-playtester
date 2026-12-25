@@ -49,6 +49,8 @@ VENDORS = {     # formats: how to ask for JSON, best first
 }
 GATEWAY = "gateway"
 PACE = stack.number("LLM_TOKENS_MINUTE", 180_000, 1_000, 100_000_000)      # tokens a minute to send at most. Google's free limit is 250,000 for some models, and what the gateway tries again counts too
+# After a limit a day. The gateway only passes on what its first model said when all of them fail, so another one may have been overloaded and work again
+PROBE = 45 * 60
 SHORT_WAITS = (65, 300)        # seconds to wait after the first and the second limit or overload in a row
 PURPOSES = {"videos": "synthesis", "rebuild": "reconstruction"}      # what a task is called in the gateway
 FORMER = "transcripts"         # what "synthesis" was called until 2026-12-25. A gateway may still have only that rule
@@ -311,11 +313,11 @@ class LLM:
             with self.pacing:
                 n, since, until = self.limits.get(purpose, (0, 0, 0))
                 if began >= since or e.daily:       # requests that were on their way together meet the same limit, which counts once
-                    until = time.time() + (e.wait or 3600 if e.daily else 3600 if n >= len(SHORT_WAITS) else max(SHORT_WAITS[n], e.wait))
+                    until = time.time() + (min(e.wait or PROBE, PROBE) if e.daily else 3600 if n >= len(SHORT_WAITS) else max(SHORT_WAITS[n], e.wait))
                     self.limits[purpose] = (n + 1, time.time(), until)
             log.warning('"%s" is at a limit or overloaded, after %.0f s: %s', purpose, time.time() - began, e)
             out = Blocked(str(e), until)
-            out.daily = e.daily
+            out.daily, out.renews = e.daily, time.time() + e.wait if e.daily and e.wait else None
             raise out from e
         except (Blocked, Problem) as e:
             log.warning('"%s" gave no answer after %.0f s: %s', purpose, time.time() - began, e)
