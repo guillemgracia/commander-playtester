@@ -124,6 +124,28 @@ CREATE TABLE IF NOT EXISTS requests(     -- what the app asked its AI models
   silent INTEGER NOT NULL DEFAULT 0,     -- no answer in time, or it broke off
   PRIMARY KEY(day, rule, model)
 );
+CREATE TABLE IF NOT EXISTS prompts(      -- every version of the prompts that read transcripts, see prompts.py. A text never changes
+  kind TEXT NOT NULL,              -- synthesis | reconstruction | correction
+  name TEXT NOT NULL,              -- v1, v2... from the repository, own 1, own 2... from the person
+  text TEXT NOT NULL,
+  note TEXT NOT NULL,              -- what it changes
+  created REAL NOT NULL,
+  PRIMARY KEY(kind, name)
+);
+CREATE TABLE IF NOT EXISTS readings(     -- how each reading of a game ended, to compare prompts. A game that is read again gets another row
+  id INTEGER PRIMARY KEY,
+  video TEXT NOT NULL,
+  kind TEXT NOT NULL,              -- synthesis | reconstruction | correction, the prompt that did most of it
+  prompt TEXT NOT NULL,            -- its version
+  prompts TEXT NOT NULL,           -- all versions that took part, by kind
+  model TEXT NOT NULL,
+  plays INTEGER NOT NULL,
+  lands INTEGER NOT NULL,
+  turns INTEGER NOT NULL,
+  empty INTEGER NOT NULL,          -- turns without a play
+  passed INTEGER NOT NULL,
+  created REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS channels(     -- how far each YouTube channel is listed
   name TEXT PRIMARY KEY,           -- as written in the settings
   listed INTEGER NOT NULL DEFAULT 0,     -- 1: back to its first video

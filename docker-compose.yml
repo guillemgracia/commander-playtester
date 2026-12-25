@@ -55,7 +55,7 @@ services:
       SCRAPECREATORS_API_KEY: ${SCRAPECREATORS_API_KEY:-}
       SERPAPI_KEY: ${SERPAPI_KEY:-}
       APIFY_TOKEN: ${APIFY_TOKEN:-}
-      GITHUB_TOKEN: ${GITHUB_TOKEN:-}                         # uploads finished video games
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}                         # uploads finished video games, and fetches new prompts
     extra_hosts:
       - host.docker.internal:host-gateway       # reaches an AI model that runs on this PC
     volumes:

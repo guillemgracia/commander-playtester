@@ -42,7 +42,7 @@ After a change, choose **Update the stack** in Portainer.
 | `GITHUB_UPLOAD`, `GITHUB_REPO`, `GITHUB_BRANCH` | empty | Where finished video games go |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `CUSTOM_LLM_KEY` | empty | Keys of the AI vendors you use |
 | `CONTENTAPI_KEY`, `TRANSCRIPT_API_KEY`, `SUPADATA_API_KEY`, `SCRAPECREATORS_API_KEY`, `SERPAPI_KEY`, `APIFY_TOKEN` | empty | Keys of the transcript services you use |
-| `GITHUB_TOKEN` | empty | Token that uploads finished video games |
+| `GITHUB_TOKEN` | empty | Token that uploads finished video games and fetches new versions of the prompts |
 | `APP_PASSWORD` | empty | If set, the browser asks for it (any username) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | empty | Turns on the deck chat with your own Claude plan, see below |
 | `ANTHROPIC_API_KEY` | empty | Turns on the deck chat with an [API key](https://platform.claude.com/settings/keys) instead; use is billed to it |
@@ -96,6 +96,14 @@ When the AI's limit is used up, the next model under **When its limit is reached
 When an update improves the checks, the games that did not pass go through them once more, without the AI. A game that Forge could not check is checked as soon as Forge can play it.
 
 An AI model that sends nothing for 5 minutes, or takes more than 20 for one answer, is given up: that game waits half an hour and the others go on. After three times in a row all of them wait, because then it is the model. An answer to any game ends that pause.
+
+### Prompts
+
+**Prompts**, linked from Settings and Training data, shows what the AI is told when it reads a transcript, rebuilds a failed game or corrects single plays. You can edit each prompt there. A change is used from the next game on, without a redeploy; a rebuild that has begun keeps the version it began with. Every version stays in the list, so you can go back to an earlier one or to the standard. A prompt without one of the `{{placeholders}}` is refused. The format of the answer is part of the app's code and can't be edited.
+
+New versions also arrive from [web/prompts](web/prompts) in the GitHub repository of the uploads. The app looks there every 15 minutes with `GITHUB_TOKEN`. To add one, put it in a new file such as `synthesis/v3.md` and describe it in `index.json`; never change a version that exists, because the app doesn't fetch it again. `standard` in that file says which version is used by everyone who has not chosen another. Your own choice always stays until you change it.
+
+Each game keeps the versions that read it under `prompts`, also in the training data (`quality` in `matches`). The page shows for every version how many games it read, how many passed, and the average number of plays, lands and empty turns.
 
 You can also upload a transcript yourself, without any transcript service. The app never shows a key. Anyone who can open the app can use them, so set `APP_PASSWORD` if others share your network. What the games contain is in [dataset/README.md](dataset/README.md#games-from-youtube).
 

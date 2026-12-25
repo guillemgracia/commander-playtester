@@ -113,7 +113,7 @@ async function drawSettings() {
     h('section', {}, h('h3', {}, 'Transcript services'), h('div', {class: 'form'},
       h('p', {class: 'small wide'}, 'One key is enough, set in Portainer under the name shown here. With more, the app uses them from top to bottom and moves on when one has no free transcripts left. Don\'t add a payment method to these accounts, so they can\'t charge you.'),
       ...c.services.map(s => keyRow(c, s.key, s.label + ' key', ['Free: ' + s.free + '. ', link(s.site, 'Get a key')])))),
-    h('section', {}, h('h3', {}, 'AI models'), h('div', {class: 'form'},
+    h('section', {}, h('h3', {}, 'AI models'), h('p', {class: 'small'}, 'What the AI is told is in ', h('a', {href: '#/prompts'}, 'Prompts'), '.'), h('div', {class: 'form'},
       ...ai.gateway ? [h('p', {class: 'wide'}, `Your LLM gateway at ${ai.gateway} reads the transcripts, under the name "${ai.tasks[0].model}" (or "transcripts", its old name). Which model answers, and which one takes over at a limit, is set there. Games that did not pass are rebuilt under the name "reconstruction", or the same one while the gateway has no such rule. The deck chat still uses Claude.`), h('p', {class: 'small wide'}, fromStack('GATEWAY_URL'))] : [
       ...ai.tasks.flatMap(t => pickers[t.id].rows),
       h('small', {class: 'wide ' + (ai.first.paid ? 'paid' : 'dim')}, (ai.first.paid ? 'Can cost money. ' : '') + ai.first.cost + (ai.first.until ? `. ${ai.first.why}, asked again ${when(ai.first.until)}` : '')),

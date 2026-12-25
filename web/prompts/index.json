@@ -1,0 +1,11 @@
+{
+ "synthesis": {
+  "standard": "v1",
+  "versions": {
+   "v1": "The first one",
+   "v2": "Asks for every land and life total, says how long a game is, leaves out moves the app knows, and puts the task after the transcript. Not tested yet"
+  }
+ },
+ "reconstruction": {"standard": "v1", "versions": {"v1": "The first one"}},
+ "correction": {"standard": "v1", "versions": {"v1": "The first one"}}
+}

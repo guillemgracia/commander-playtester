@@ -99,7 +99,7 @@ function nowBox(v) {
   return h('div', {class: 'nowbox'}, h('strong', {role: 'status'}, title), h('div', {class: 'row'},
       v.hold || off ? !(off && !v.hold && v.daily_fixed) && h('button', {onclick: set('')}, v.hold === 'paused' ? 'Resume' : 'Start') : h('button', {onclick: set('paused')}, 'Pause'),
       v.hold !== 'stopped' && !(off && !v.hold) && h('button', {class: 'quiet', onclick: set('stopped')}, 'Stop')),
-    h('dl', {}, h('dt', {}, 'Transcripts'), h('dd', {}, fetch), h('dt', {}, 'AI reading'), h('dd', {}, ai, h('small', {class: 'dim'}, ` Today: ${v.read_today} of ${v.limit}`)),
+    h('dl', {}, h('dt', {}, 'Transcripts'), h('dd', {}, fetch), h('dt', {}, 'AI reading'), h('dd', {}, ai, h('small', {class: 'dim'}, ` Today: ${v.read_today} of ${v.limit}. `, h('a', {href: '#/prompts'}, 'Prompts'))),
       h('dt', {}, 'Checks'), h('dd', {}, check, h('small', {class: 'dim'}, ' Judge and Forge, without AI')),
       h('dt', {}, 'Rebuilding'), h('dd', {}, again, h('small', {class: 'dim'}, ` Today: ${v.rebuilt_today} of ${v.rebuilds}`)),
       asked.length > 0 && h('dt', {}, 'AI requests'), asked.length > 0 && h('dd', {}, h('ul', {class: 'atwork'}, ...asked), h('small', {class: 'dim'}, "Counted by Google's day. When a model fails inside the gateway and the next one answers, the app only sees the answer, so a quota can be used up sooner than these numbers say."))),

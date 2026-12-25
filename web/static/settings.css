@@ -35,3 +35,5 @@ i.pass{background:var(--accent)}i.nopass{background:var(--bad)}i.read{background
 .standins .form{padding:0;background:none}.standins .form p:empty{display:none}
 .videos .vsteps button.link{padding:0;font-size:inherit;color:inherit}.transcript{max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border-radius:10px;padding:14px 16px;margin:8px 0;line-height:1.5}
 .atwork{list-style:none;margin:0;padding:0}.atwork li+li{margin-top:4px}
+.kinds{gap:8px;flex-wrap:wrap;margin:12px 0}#prompt-text{width:100%;font:14px/1.5 ui-monospace,monospace;resize:vertical;margin:6px 0 12px}#prompts details{margin:0 0 14px}#prompts summary{cursor:pointer;padding:8px 0}
+.fields{list-style:none;margin:8px 0;padding:0}.fields li{padding:3px 0;overflow-wrap:anywhere}#prompts section .row{margin-top:12px;flex-wrap:wrap}.notice{background:var(--soft);border-radius:10px;padding:12px 14px}.kinds button[aria-pressed=true]{outline:2px solid var(--accent)}

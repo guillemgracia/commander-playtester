@@ -408,7 +408,7 @@ class Library:
         self._put({"id": match_id, "source": "video", "title": src.get("title"), "url": src.get("url"), "played": day(src.get("published")),
                    "first_seat": first(names, ((p["turn"], p["seat"]) for p in plays)), "winner": names.index(g["winner"]) if g.get("winner") in names else None, "turns": g.get("turns"), "finished": 1,
                    "fingerprint": digest(match_id), "unknown": json.dumps(["hand", "library", "options"]),
-                   "quality": json.dumps({"check": g.get("check"), "made": g.get("made"), "channel": src.get("channel"), "doubtful": doubts}, ensure_ascii=False),
+                   "quality": json.dumps({"check": g.get("check"), "made": g.get("made"), "prompts": g.get("prompts"), "channel": src.get("channel"), "doubtful": doubts}, ensure_ascii=False),
                    "stamp": stamp}, seats, ("plays", (len(plays), len(plays) - doubts, 0), gzip.compress(raw, mtime=0)))
 
     def mage(self):

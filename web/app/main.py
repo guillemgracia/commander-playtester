@@ -24,6 +24,7 @@ from .judge import Judge, routes as judge_routes
 from .llm import LLM, routes as llm_routes
 from .matches import Matches
 from .library import Library, routes as library_routes
+from .prompts import routes as prompt_routes
 from .rebuild import Rebuilder
 from .reviews import Reviews, routes as review_routes
 from .runner import Engine, Runner
@@ -70,6 +71,7 @@ async def lifespan(_):
 app = FastAPI(title="Commander playtester", lifespan=lifespan)
 app.include_router(video_routes(videos))
 app.include_router(llm_routes(llm))
+app.include_router(prompt_routes(videos.prompts, videos.look_for_prompts, lambda: bool(videos.secret("github_token"))))
 app.include_router(judge_routes(match_judge))
 app.add_middleware(GZipMiddleware, minimum_size=20_000)
 app.include_router(library_routes(library))

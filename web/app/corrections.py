@@ -7,30 +7,7 @@ import json
 import re
 
 from .judge import certain
-
-PROMPT = """You already reduced this video to a list of plays. A program checked the list against the rules and for gaps, and has the \
-findings below. Read the transcript again at those places, and answer only with corrections.
-
-- A finding is a question, not an order. The program sees only the list. If the transcript confirms what the list says, or doesn't \
-settle it, leave it as it is. Players make mistakes: a play that broke the rules and was really made stays.
-- When a finding says that something seems to be missing, look for it around that point of the transcript: usually before the play \
-it names, in the last turns. Insert the play that was left out. A card can also arrive without being cast, as a copy, from a \
-graveyard or put into play by another card: then replace the play that caused it and add the move to its changes. Turns can be \
-extra or skipped, and players who are out have none: then nothing is missing.
-- Correct only what the transcript supports. Never invent, move or remove a play to make a finding go away.
-- action "replace" gives a play its full corrected version, "insert" adds a forgotten play after the play with that number (0: at \
-the start), "doubt" marks a play that the transcript doesn't clearly support, and "repeated" removes a play that is in the list twice.
-- evidence: for replace and insert, 5 to 20 words copied exactly from the transcript that show it, with its spelling mistakes. \
-Without them the correction is not used.
-- commanders: only for players whose commander is wrong or missing in the list. winner and eliminated: only what the list has wrong \
-or lacks, with evidence. Otherwise leave them empty.
-- With nothing to correct, leave everything empty."""
-
-DEDUCE = """
-- This is the last look at the game, so you may also add what nobody says but what must have happened, because other plays are impossible \
-without it: a card that attacks was cast before, a player who is dead went out. Do this only when the transcript was silent about it, never to \
-fill a turn that nobody describes. Leave evidence empty and say in why which play proves it. It may only be about cards that the list \
-already shows, or basic lands. In all other corrections leave why empty."""
+from .prompts import fill
 
 WORDS = 4       # the shortest proof
 
@@ -45,12 +22,12 @@ def schema(game_schema, deduce=False):
                eliminated={"type": "array", "items": obj(seat=text, turn=number, evidence=text)})
 
 
-def request(question, game, findings, deduce=False):
-    """The transcript and all that came with it, the list as it is, and the findings."""
+def request(prompt, facts, game, findings):
+    """`prompt` is a version of "correction", and `facts` what is known of the video. It gets the list as it is, and the findings."""
     head = {k: game[k] for k in ("players", "winner", "turns", "eliminated")}
     rows = "\n".join(f"{i}: " + json.dumps({k: v for k, v in p.items() if k != "issues"}, ensure_ascii=False) for i, p in enumerate(game["plays"], 1))
     asked = "\n".join("- " + (f"play {f['play'] + 1}: " if f["play"] is not None else "") + f["text"] for f in findings)
-    return f"{question}\n\n<list>\n{json.dumps(head, ensure_ascii=False)}\n{rows}\n</list>\n<findings>\n{asked}\n</findings>\n\n{PROMPT}{DEDUCE if deduce else ''}"
+    return fill(prompt, {**facts, "list": json.dumps(head, ensure_ascii=False) + "\n" + rows, "findings": asked})
 
 
 def _words(text):

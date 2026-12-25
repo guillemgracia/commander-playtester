@@ -14,6 +14,7 @@ import re
 
 from . import corrections, judge, rebuild
 from .matches import summary
+from .prompts import fill
 
 SIZE, MOST = 36_000, 4      # characters of a part, and how many parts at most. Every part is a request, and free models allow few a day. A good first reading writes down up to 170 plays in one answer; a part has 50 to 70
 FORMER = (18_000, 8)        # until 2026-12-25. Games that were begun then go on with it
@@ -28,23 +29,7 @@ ENDED = "game ended before it"           # Forge's game was over by then, which 
 IMPOSSIBLE = re.compile(r"is missing from the list|something that is not in the list must have|was not on the table in|was not in the rebuilt game any more|had already lost")
 MISSING = re.compile(r"without paying mana|is missing from the list|was not (?:on the table|there)|came into play in the rebuilt|was not on the battlefield")
 
-PROMPT = """This video was read before, and that reading was not good enough. So now you read its transcript in parts, with care. \
-Above are the rules for writing down plays; they hold here too, except that you write down only the part in <part>, and that the game \
-goes on from <table>.
-
-- Go through the part line by line. Write down every land, spell, ability, attack, block and elimination that the players say they do, \
-also the small ones. A part of a game usually holds 40 to 70 plays. Don't summarize, and don't merge several plays into one.
-- <table> is what the plays so far lead to. Lands and small cards may be missing from it. <last> holds the last plays, and <before> the \
-end of the previous part, whose plays are already written down: don't repeat them. A play that begins there and ends in <part> does belong to <part>.
-- turn goes on counting from the turn in <last>. Every player's turn is one turn, and the players take them in the order given.
-- <earlier> is the first reading. It leaves out much and has mistakes. Use it to recognize names, never as proof. \
-<wrong> says what did not fit in it: look with special care where this part is about that.
-- evidence: 5 to 20 words copied exactly from <part> that show the play, with their spelling mistakes.
-- game says where this part stands: "none" when no Commander game is played in this video, "before" when the game hasn't begun by the end \
-of the part, "playing", or "over" when it ends in this part. Leave out what is played after the first game.
-- players: everybody in the game with their commander, but only while <players> is empty or has mistakes. Otherwise leave it empty.
-- winner, and eliminated for players who go out in this part: only with evidence. Otherwise leave them empty."""
-
+# Added to the prompt when an answer seems to stop early
 AGAIN = """
 Your first answer for this part had only {n} plays, which is very few for its length. Read it again line by line and give all plays."""
 
@@ -97,13 +82,13 @@ def brief(plays):
     return "\n".join(f"turn {p['turn']} {p['seat']} {p['action']} {', '.join(p['cards'])}: {p['text']}" for p in plays)
 
 
-def request(question, game, first, before, part, know, wrong=(), few=None):
-    """`question` has the rules, the title and the decklists, without the transcript."""
+def request(prompt, facts, game, first, before, part, know, wrong=(), few=None):
+    """`prompt` is a version of "reconstruction", and `facts` what is known of the video."""
     names = [{"name": p["name"], "commander": p["commander"]} for p in game["players"]]
     seats = order(game if len(game["plays"]) > 8 or not first else first, know) if names else []
-    return (f"{question}\n\n<players>{json.dumps(names, ensure_ascii=False) if names else ''}</players>\n<order>{', then '.join(seats)}</order>\n"
-            f"<earlier>\n{brief(first['plays']) if first else ''}\n</earlier>\n<wrong>\n{chr(10).join('- ' + w for w in wrong[:25])}\n</wrong>\n<table>\n{table(game, know) if game['plays'] else 'The game has not begun.'}\n</table>\n"
-            f"<last>\n{brief(game['plays'][-8:])}\n</last>\n<before>\n{before}\n</before>\n<part>\n{part}\n</part>\n\n{PROMPT}" + (AGAIN.format(n=few) if few is not None else ""))
+    return fill(prompt, {**facts, "players": json.dumps(names, ensure_ascii=False) if names else "", "order": ", then ".join(seats), "earlier": brief(first["plays"]) if first else "",
+                         "wrong": "\n".join("- " + w for w in wrong[:25]), "table": table(game, know) if game["plays"] else "The game has not begun.",
+                         "last": brief(game["plays"][-8:]), "before": before, "part": part}) + (AGAIN.format(n=few) if few is not None else "")
 
 
 def few(answer, part):
