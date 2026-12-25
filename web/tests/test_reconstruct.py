@@ -210,21 +210,19 @@ def test_a_slow_model_holds_up_nothing_else(web, on, monkeypatch):  # noqa: F811
 def test_reading_goes_on_next_to_a_rebuild(web, on, monkeypatch):  # noqa: F811
     gate, seen = threading.Event(), threading.Event()
 
-    def ask(task, *a, **kw):
-        if task == "videos": return llm.Answer(game(), "m")
+    def ask(task, prompt, *a, **kw):
+        if task == "videos": return llm.Answer(fix() if "<findings>" in prompt else game(), "m")
         seen.set()
         gate.wait(10)
         raise llm.Slow("gave no answer")
     monkeypatch.setattr(main.llm, "ask", ask)
-    monkeypatch.setattr(on, "step", lambda kind: v.Videos.step(on, kind))
-    monkeypatch.setattr(on, "threads", {})
     on.add({"id": "d" * 11, "title": "Slow one"}, "failed", manual=1)
     (on.texts / ("d" * 11 + ".txt")).write_text(GAME_TALK)
-    t = threading.Thread(target=on.step, args=("rebuild",))
+    t = threading.Thread(target=v.Videos.step, args=(on, "rebuild"))
     t.start()
     assert seen.wait(5)
     upload(web)
-    on.step("read")
+    for kind in ("fetch", "read"): v.Videos.step(on, kind)
     rows = {r["id"][0]: r for r in web.get("/api/videos/list").json()}
     now = web.get("/api/videos").json()
     assert rows["a"]["passed"] == 1 and rows["d"]["status"] == "working" and rows["d"]["stage"].startswith("Reading it again") and now["rebuilding"]["title"] == "Slow one"

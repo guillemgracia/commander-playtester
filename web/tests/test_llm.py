@@ -219,8 +219,8 @@ def test_the_gateway_picks_the_model(web, vendor, gateway):
 
 
 def test_the_gateway_is_asked_with_a_gap(web, vendor, gateway, monkeypatch):
-    slept = []
-    monkeypatch.setattr(llm.time, "sleep", slept.append)
+    slept, me = [], threading.current_thread()
+    monkeypatch.setattr(llm.time, "sleep", lambda s: slept.append(s) if threading.current_thread() is me else None)      # the app's own threads sleep too
     monkeypatch.setattr(llm, "TOKENS_A_MINUTE", 100)      # the stand-in says it read 50, so half a minute
     monkeypatch.setattr(main.llm, "free_at", 0)
     SCRIPT[:] = [(200, '{"n": 3}', "stop")] * 2 + [refusal(503, "overloaded"), (200, '{"n": 3}', "stop")]
@@ -301,8 +301,8 @@ def test_a_slow_model_is_given_up(web, vendor, gateway, monkeypatch):
 
 
 def test_two_tasks_share_the_gap(monkeypatch):
-    slept = []
-    monkeypatch.setattr(llm.time, "sleep", slept.append)
+    slept, me = [], threading.current_thread()
+    monkeypatch.setattr(llm.time, "sleep", lambda s: slept.append(s) if threading.current_thread() is me else None)      # the app's own threads sleep too
     monkeypatch.setattr(main.llm, "free_at", 0)
     for _ in range(3): main.llm._pace(10)      # none of them has been answered yet
     assert [round(s) for s in slept] == [10, 20]
