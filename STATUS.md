@@ -61,7 +61,7 @@ Each push to `main` runs the tests and then publishes both images.
 - **Bracket 5.** No random opponents: no cEDH average deck is fully playable by the AI.
 - **Judge.** Forge only allows legal plays, so playtests always score 0: that means legal, not well played. In video games it cannot check targets, colors of mana, triggers or blocks.
 - **AI play mark.** A likely reason, not proof. Its limits were set on 20 games of one deck, the same ones it was compared with, so expect it to be less exact on other decks. It doesn't check attacks, targets, mulligans or most abilities, and can't read games recorded before 2026-12-24 15:07 UTC.
-- **Rebuilt video games.** Hands and libraries are guesses, and so are targets, blocks and lands that nobody mentions. It was measured on 5 Forge games turned into lists, see [engine/docs/rebuild.md](engine/docs/rebuild.md), and never on a real video.
+- **Rebuilt video games.** Hands and libraries are guesses, and so are targets, blocks and lands that nobody mentions. How exact it is was measured on 5 Forge games turned into lists, not on real videos, see [engine/docs/rebuild.md](engine/docs/rebuild.md).
 - **Second reading of failed video games.** Built from 8 games that really failed, but the readings themselves were only tested with a stand-in for the AI.
 - **Only tested against stand-ins.** The deck chat, reading a video, the transcript services, the AI vendors and the upload to GitHub were built and tested without real accounts, so the first real use is also their first real test.
 - **Pasted decks.** A pasted deck with the same name as an earlier one becomes a new version of it.

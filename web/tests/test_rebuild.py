@@ -56,7 +56,7 @@ def test_rebuilds_and_shows_it(web, game):  # noqa: F811
 
 def test_once_until_it_changes(web, game, monkeypatch):  # noqa: F811
     done, real = [], main.rebuilder.rebuild
-    monkeypatch.setattr(main.rebuilder, "rebuild", lambda p: (done.append(p.stem), real(p)))
+    monkeypatch.setattr(main.rebuilder, "rebuild", lambda p, health: (done.append(p.stem), real(p, health)))
     main.rebuilder.sweep()
     main.rebuilder.sweep()
     assert done == ["abc"]
@@ -81,5 +81,32 @@ def test_problems_are_kept_and_not_repeated(web, game, monkeypatch):  # noqa: F8
     monkeypatch.undo()
     monkeypatch.setattr(main.engine, "rebuild", lambda *a: "The engine refused the game: no")
     main.rebuilder.sweep()
-    assert main.matches.rebuilt("abc")["error"].endswith("no") and main.rebuilder.done(game)
+    assert main.matches.rebuilt("abc")["error"].endswith("no") and main.rebuilder.done(game, main.engine.health())
     assert web.get("/api/matches/video:abc").json()["rebuild"] is None
+
+
+def test_failed_games_get_another_try(web, game, monkeypatch):  # noqa: F811
+    health, tries = {"rebuilds": 1, "revision": "old"}, []
+    monkeypatch.setattr(main.engine, "health", lambda: health)
+    monkeypatch.setattr(main.rebuilder, "wait", lambda gid, limit=None: tries.append(gid) or {"error": "Forge broke", "result": None})
+    monkeypatch.setattr(main.engine, "log", lambda gid: "Forge broke\n at Guide.put")
+    main.rebuilder.sweep()
+    main.rebuilder.sweep()
+    assert len(tries) == 1 and main.matches.rebuilt("abc")["log"].endswith("Guide.put")
+    monkeypatch.undo()
+    monkeypatch.setattr(main.engine, "health", lambda: health)
+    health["revision"] = "new"
+    main.rebuilder.sweep()
+    assert main.matches.rebuilt("abc")["error"] is None and "log" not in main.matches.rebuilt("abc")
+    # one that worked is only played again when the engine says it rebuilds better now
+    stamp = main.matches.rebuilds.joinpath("abc.json").stat().st_mtime_ns
+    health["revision"] = "newer"
+    main.rebuilder.sweep()
+    assert main.matches.rebuilds.joinpath("abc.json").stat().st_mtime_ns == stamp
+    health["rebuilds"] = 2
+    monkeypatch.setattr(main.matches, "noted", lambda match_id: True)
+    main.rebuilder.sweep()
+    assert main.matches.rebuilt("abc")["engine"] == 1
+    monkeypatch.setattr(main.matches, "noted", lambda match_id: False)
+    main.rebuilder.sweep()
+    assert main.matches.rebuilt("abc")["engine"] == 2

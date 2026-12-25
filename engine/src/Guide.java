@@ -1029,6 +1029,10 @@ final class Guide {
 
     private void put(Card c, ZoneType to, Player side) {
         Map<AbilityKey, Object> none = AbilityKey.newMap();
+        if (to == ZoneType.Battlefield && c.getController() != side) { // a creature taken from someone's graveyard, say
+            c.runChangeControllerCommands();
+            c.setController(side, game.getNextTimestamp());
+        }
         switch (to) {
             case Battlefield -> game.getAction().moveToPlay(c, side, null, none);
             case Hand -> game.getAction().moveToHand(c, null);

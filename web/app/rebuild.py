@@ -182,19 +182,21 @@ class Rebuilder:
     def sweep(self):
         videos = sorted(self.matches.videos.glob("*.json"))
         self.matches.drop_rebuilt({p.stem for p in videos})
-        todo = [p for p in videos if not self.done(p)]
-        if not todo or not (self.engine.health() or {}).get("rebuilds"):
+        health = self.engine.health() or {}
+        if not health.get("rebuilds"):
             return
-        for path in todo:
-            self.rebuild(path)
+        for path in [p for p in videos if not self.done(p, health)]:
+            self.rebuild(path, health)
 
-    def done(self, path):
+    def done(self, path, health):
         info = self.matches.rebuilt(path.stem)
         if info and info["stamp"] != path.stat().st_mtime_ns:
             return False
         if self.matches.noted(f"video:{path.stem}"):    # its steps must stay as they are, or the notes point to the wrong ones
             return True
-        return bool(info) and info["version"] == VERSION
+        if not info or info["version"] != VERSION or info.get("engine", 1) != int(health["rebuilds"]):
+            return False
+        return not info["error"] or info.get("revision") == health.get("revision")      # a newer engine may manage it
 
     def lists(self, game):
         """The decklists linked in the game. One that is gone is left out."""
@@ -208,15 +210,17 @@ class Rebuilder:
                     log.warning("rebuilding without the decklist of %s: %s", d["player"], e)
         return out
 
-    def rebuild(self, path):
+    def rebuild(self, path, health):
         stamp, game = path.stat().st_mtime_ns, json.loads(path.read_text(encoding="utf-8"))
-        info = {"version": VERSION, "stamp": stamp, "error": None}
+        info = {"version": VERSION, "engine": int(health["rebuilds"]), "revision": health.get("revision"), "stamp": stamp, "error": None}
         replay = record = None
         try:
             body = self.prepare(game)
             gid = f"video-{path.stem}-{stamp}"
             self.play(gid, body, info)
             if "report" in info:
+                if info["error"]:
+                    info["log"] = self.engine.log(gid)      # the whole error and the game up to it, since the engine forgets both
                 if not info["error"]:
                     replay, record = self.engine.replay(gid), self.engine.rebuilt_record(gid)
                     if not replay:

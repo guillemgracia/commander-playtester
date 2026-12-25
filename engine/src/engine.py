@@ -38,6 +38,7 @@ def load_ais():
 AIS = load_ais()
 CARDS = os.path.join(DATA, "cards.txt")
 RECORD = os.environ.get("RECORD", "1") not in ("", "0", "false")   # keep every choice as training data
+REBUILDS = 2   # raise it when video games would now be rebuilt better: the app then has them all rebuilt again
 REPLAYS = os.environ.get("REPLAYS", "1") not in ("", "0", "false")   # write each game down so it can be watched
 MAX_BODY = 4 << 20
 
@@ -296,7 +297,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200 if ready.is_set() else 503,
                               {"ok": ready.is_set(), "forge_version": VERSION, "ais": list(AIS),
                                "ai_details": [{k: a[k] for k in ("id", "label", "description")} for a in AIS.values()],
-                               "workers": WORKERS, "busy": busy, "replays": REPLAYS, "rebuilds": REPLAYS})
+                               "workers": WORKERS, "busy": busy, "replays": REPLAYS, "rebuilds": REPLAYS and REBUILDS, "revision": REVISION})
         if self.path == "/records":
             return self.reply(200, {"records": records()})
         m = re.fullmatch(r"/records/([0-9a-f]{32})", self.path)

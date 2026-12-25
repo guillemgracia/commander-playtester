@@ -13,6 +13,8 @@ The web app prepares the list (`web/app/rebuild.py`), queues every checked video
 - A play: `index` (its place in the original list), `seat`, `action` (`land`, `cast`, `activate`, `attack`, `block`, `other`...), `cards`, `text`, `names` (cards the text mentions), `to` (players the text mentions), `life` (`{"seat", "life"}`), `changes` (`{"seat", "card", "count", "from", "to", "token", "controller"}`).
 - `out`: `{"seat", "turn"}`, where `turn` is a place in `turns`. `winner` is a seat, or -1.
 
+`rebuilds` in `GET /health` is a number. The app has every game rebuilt again when it goes up, and a failed one also when `revision` changes. Games with notes on their steps are left alone. When a rebuild fails, the app keeps Forge's whole error and game log in `rebuilt/<video>.json`.
+
 The answer comes from the same addresses as a playtest: `GET /games/{id}`, `/replay` and `/log`, plus `/record` for the choices.
 
 ## How it follows the list

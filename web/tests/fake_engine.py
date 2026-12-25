@@ -59,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            return self.send(200, {"ok": True, "forge_version": "fake", "ais": ["heuristic", "mc"], "workers": 4, "rebuilds": True,
+            return self.send(200, {"ok": True, "forge_version": "fake", "ais": ["heuristic", "mc"], "workers": 4, "rebuilds": 1, "revision": "abc123",
                                    "ai_details": [{"id": "heuristic", "label": "Forge standard", "description": "Fast."},
                                                   {"id": "mc", "label": "Forge look-ahead", "description": "Slower."}]})
         if self.path == "/records":
