@@ -1,10 +1,11 @@
 import json
+import threading
 import time
 
 import pytest
 
 from app import corrections, judge, llm, rebuild, reconstruct as rc, videos as v
-from tests.test_videos import DECKS, all_decks, claude, fix, game, info, main, offline, one, only, step, upload, vids, web  # noqa: F401
+from tests.test_videos import DECKS, GAME_TALK, all_decks, claude, fix, game, info, main, offline, one, only, step, upload, vids, web  # noqa: F401
 
 FILLER = "and they talk about the weather for a while, nothing happens at all here. " * 5
 SAID = {"land": "plays the land", "cast": "now casts the card"}
@@ -163,7 +164,6 @@ def test_the_gateway_gets_its_own_name(monkeypatch):
     names = []
     def ask(vendor, model, *a):
         names.append(model)
-        main.llm.free_at = 1e12
         if model == "reconstruction": raise llm.NoRule("no rule")
         return llm.Answer({}, "m")
     monkeypatch.setitem(main.llm.given, "gateway", "http://x:1/v1")
@@ -188,3 +188,46 @@ def test_nearly_empty_games_go_back_in_the_queue(web, on, monkeypatch):  # noqa:
     monkeypatch.setattr(main.llm, "ask", lambda *a, **kw: llm.Answer(game(), "good"))
     step(on)
     assert only(web)["passed"] == 1
+
+
+def test_a_slow_model_holds_up_nothing_else(web, on, monkeypatch):  # noqa: F811
+    def slow(*a, **kw):
+        asked.append(a[0])
+        raise llm.Slow("gave no answer")
+    asked = []
+    monkeypatch.setattr(main.llm, "ask", slow)
+    for i in "abcd":
+        on.add({"id": i * 11, "title": "Game " + i}, "waiting" if i != "d" else "failed", manual=1)
+        (on.texts / f"{i * 11}.txt").write_text(GAME_TALK)
+    c = on.config()
+    assert on.rebuild_next(c) and not on.rebuild_next(c) and on.state["again_blocked"] is None      # it waits, by itself
+    assert on.read_next(c) and on.read_next(c) and not on.read_next(c)                              # the third time in a row all of them wait
+    assert "3 times in a row" in web.get("/api/videos").json()["blocked"] and on.state["again_until"] == 0
+    on.resume()
+    assert on.next_failed(c) and on.read_next(c)
+
+
+def test_reading_goes_on_next_to_a_rebuild(web, on, monkeypatch):  # noqa: F811
+    gate, seen = threading.Event(), threading.Event()
+
+    def ask(task, *a, **kw):
+        if task == "videos": return llm.Answer(game(), "m")
+        seen.set()
+        gate.wait(10)
+        raise llm.Slow("gave no answer")
+    monkeypatch.setattr(main.llm, "ask", ask)
+    monkeypatch.setattr(on, "step", lambda kind: v.Videos.step(on, kind))
+    monkeypatch.setattr(on, "threads", {})
+    on.add({"id": "d" * 11, "title": "Slow one"}, "failed", manual=1)
+    (on.texts / ("d" * 11 + ".txt")).write_text(GAME_TALK)
+    t = threading.Thread(target=on.step, args=("rebuild",))
+    t.start()
+    assert seen.wait(5)
+    upload(web)
+    on.step("read")
+    rows = {r["id"][0]: r for r in web.get("/api/videos/list").json()}
+    now = web.get("/api/videos").json()
+    assert rows["a"]["passed"] == 1 and rows["d"]["status"] == "working" and rows["d"]["stage"].startswith("Reading it again") and now["rebuilding"]["title"] == "Slow one"
+    gate.set()
+    t.join(5)
+    assert web.get("/api/videos").json()["rebuilding"] is None

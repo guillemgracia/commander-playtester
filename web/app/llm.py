@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -59,7 +60,8 @@ CLAUDE_KEYS = ("claude_token", "anthropic_key")
 VARIABLES = {"vendor": "LLM_VENDOR", "model": "LLM_MODEL", "custom_url": "CUSTOM_LLM_URL", "next": "LLM_FALLBACK", "gateway": "GATEWAY_URL"}      # vendor and model are for the first task
 ADDRESS = re.compile(r"https?://[^\s/]")
 NOT_CHAT = re.compile(r"embed|whisper|tts|audio|realtime|transcri|speech|image|dall-e|sora|veo|imagen|moderation|ocr|rerank|lyria|aqa", re.I)
-TOO_LONG = 2400     # seconds for one answer
+TOO_LONG = 1200     # seconds for one answer
+SILENT = 300        # seconds without a word of the answer. A healthy model may think for minutes about a whole transcript before it begins
 
 
 class Problem(Exception):
@@ -86,6 +88,12 @@ class Limit(Blocked):
 
 class Later(Blocked):
     """A model that stands in cannot do this one, so it waits for a better one. Others may go on."""
+
+
+class Slow(Later):
+    """The model didn't answer in time. Perhaps it does later."""
+    def __init__(self, text):
+        super().__init__(text, time.time() + 1800)
 
 
 @dataclass
@@ -115,7 +123,8 @@ class LLM:
         self.resting = {}        # (vendor, model) -> (until, why)
         self.free_at = 0         # when the gateway may be asked again
         self.limited = 0         # how often in a row the gateway was at its limit or overloaded
-        self.using = None        # the model that is answering now
+        self.using = {}          # task -> the model that is answering now. Two tasks may ask at the same time
+        self.pacing = threading.Lock()
         self.apply_claude()
 
     # ----- settings
@@ -267,18 +276,18 @@ class LLM:
             if time.time() < until:
                 stuck.append(Blocked(why, until))
                 continue
-            self.using = _name(vendor, model)
+            self.using[task] = who = _name(vendor, model)
             try: return self._ask(vendor, model, prompt, schema, system)
             except Blocked as e:
                 stuck.append(e)
                 if len(chain) == 1: raise
                 if self.ready(vendor): self.resting[vendor, model] = (e.until or time.time() + 3600, str(e))
-                log.warning("%s cannot be used now: %s", self.using, e)
+                log.warning("%s cannot be used now: %s", who, e)
             except Problem as e:      # of a model that stands in, it says nothing about the game
                 if not stuck: raise
                 weak = e
-                log.warning("%s could not stand in: %s", self.using, e)
-            finally: self.using = None
+                log.warning("%s could not stand in: %s", who, e)
+            finally: self.using.pop(task, None)
         until = min((e.until or time.time() + 3600 for e in stuck if e.until or not weak), default=time.time() + 3600)
         if weak: raise Later(f"It waits for a better model, because the one that stood in failed: {weak}", until)
         raise Blocked("; ".join(dict.fromkeys(map(str, stuck))), until)
@@ -286,14 +295,13 @@ class LLM:
     def _through_gateway(self, task, prompt, schema, system):
         """Always asks for the purpose, because the gateway's rule with its stand-ins only applies to that name.
         A purpose without a rule of its own gets the first one's."""
-        self.using, free_at = "the LLM gateway", self.free_at
+        self.using[task] = "the LLM gateway"
         purpose, first = PURPOSES.get(task, task), PURPOSES[next(iter(TASKS))]
         try:
             try: answer = self._ask(GATEWAY, purpose, prompt, schema, system)
             except NoRule as e:
                 if purpose == first: raise Blocked(str(e)) from e
                 log.info('the gateway has no rule for "%s", so "%s" is asked', purpose, first)
-                self.free_at = free_at      # no model has read it
                 answer = self._ask(GATEWAY, first, prompt, schema, system)
             self.limited = 0
             return answer
@@ -301,11 +309,13 @@ class LLM:
             wait = 3600 if e.daily or self.limited >= len(SHORT_WAITS) else max(SHORT_WAITS[self.limited], e.wait)
             self.limited += 1
             raise Blocked(str(e), time.time() + wait) from e
-        finally: self.using = None
+        finally: self.using.pop(task, None)
 
-    def _pace(self):
-        """Waits until the gateway may be asked again without running into a limit a minute."""
-        wait = self.free_at - time.time()
+    def _pace(self, gap):
+        """Waits until the gateway may be asked again without running into a limit a minute, and books the time that this request uses up."""
+        with self.pacing:
+            wait = self.free_at - time.time()
+            self.free_at = max(self.free_at, time.time()) + gap
         if wait > 0: time.sleep(wait)
 
     def _ask(self, vendor, model, prompt, schema, system):
@@ -340,7 +350,7 @@ class LLM:
                         elif isinstance(m, ResultMessage):
                             result = m
             except TimeoutError as e:
-                raise Problem("Claude took more than 40 minutes") from e
+                raise Slow(f"Claude took more than {TOO_LONG // 60} minutes") from e
             except ClaudeSDKError as e:
                 if not problem:
                     raise Problem(f"Claude Code stopped with an error: {e}") from e
@@ -377,7 +387,8 @@ class LLM:
                 if vendor in ("openai", "gemini", "openrouter", "custom", GATEWAY): body["stream_options"] = {"include_usage": True}
                 if vendor == "openrouter" and formats[0]: body["provider"] = {"require_parameters": True}
                 spent = {}
-                if vendor == GATEWAY: self._pace()
+                gap, read = _gap(len(text) / 4), True
+                if vendor == GATEWAY: self._pace(gap)
                 try:
                     answer, spent, by = self._stream(vendor, body)
                     break
@@ -385,8 +396,12 @@ class LLM:
                     if len(formats) == 1: raise Problem(f"{self._who(vendor)} refused the request: {e}") from e
                     log.info("%s %s does not take %s: %s", vendor, model, formats[0], e)
                     formats.pop(0)
+                except NoRule:
+                    read = False
+                    raise
                 finally:
-                    if vendor == GATEWAY: self.free_at = time.time() + min(60, 60 * (spent.get("input") or len(text) / 4) / TOKENS_A_MINUTE)
+                    if vendor == GATEWAY:
+                        with self.pacing: self.free_at = max(self.free_at, time.time() + _gap(spent.get("input") or len(text) / 4)) if read else self.free_at - gap
             usage = {k: usage.get(k, 0) + v for k, v in spent.items()}
             if spent.get("input") and spent["input"] < len(text) / 12:
                 raise Problem(f"{by or model} read only the beginning. Give it a longer context (in Ollama, set OLLAMA_CONTEXT_LENGTH) or choose another model")
@@ -407,7 +422,7 @@ class LLM:
             parts, usage, end, by = [], {}, None, None
             try:
                 with httpx.stream("POST", self.url(vendor) + "/chat/completions", json=body, headers=self._headers(vendor),
-                                  timeout=httpx.Timeout(30, read=900)) as r:
+                                  timeout=httpx.Timeout(30, read=SILENT)) as r:
                     if r.status_code != 200:
                         r.read()
                         if vendor == GATEWAY: raise _gateway_failure(r.status_code, r.text, self.gateway(), body["model"])      # it has tried again already
@@ -419,8 +434,10 @@ class LLM:
                     if vendor == GATEWAY:
                         by = " ".join(filter(None, (r.headers.get(f"x-bifrost-routing-info-{x}") for x in ("provider", "model")))) or None
                         if "text/event-stream" not in r.headers.get("Content-Type", ""): raise _not_a_gateway(self.gateway())
+                    heard = time.time()      # signs of life without content don't count
                     for line in r.iter_lines():
-                        if time.time() > deadline: raise Problem(f"{who} took more than 40 minutes")
+                        if time.time() > deadline: raise Slow(f"{who} took more than {TOO_LONG // 60} minutes")
+                        if time.time() > heard + SILENT: raise Slow(f"{who} gave no answer for {SILENT // 60} minutes")
                         if not line.startswith("data:") or line[5:].strip() == "[DONE]": continue
                         chunk = json.loads(line[5:])
                         if chunk.get("error"): raise Problem(f"{who} stopped with an error: {_message(chunk)}")
@@ -428,7 +445,9 @@ class LLM:
                         for c in chunk.get("choices") or []:
                             delta = c.get("delta") or {}
                             if delta.get("refusal"): raise Problem(f"{who} declined to answer")
-                            if isinstance(delta.get("content"), str): parts.append(delta["content"])
+                            if isinstance(delta.get("content"), str) and delta["content"]:
+                                parts.append(delta["content"])
+                                heard = time.time()
                             end = c.get("finish_reason") or end
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 if attempt == 3 and vendor == GATEWAY:
@@ -436,12 +455,18 @@ class LLM:
                 if attempt == 3: raise Blocked(f"{who} cannot be reached: {e}") from e
                 time.sleep(2 ** attempt)
                 continue
+            except httpx.ReadTimeout as e: raise Slow(f"{who} gave no answer for {SILENT // 60} minutes") from e
             except (httpx.HTTPError, json.JSONDecodeError) as e:
                 if vendor == GATEWAY: raise Later(f"The connection to the LLM gateway broke off: {e}", time.time() + 3600) from e
                 raise Problem(f"The connection to {who} broke off: {e}") from e
             if end == "content_filter": raise Problem(f"{who} declined to answer")
             if end == "length": raise Problem(f"The answer was too long for {body['model']}. Choose a model with a larger output")
             return "".join(parts), usage, by
+
+
+def _gap(tokens):
+    """Seconds until the next request may follow one of this length."""
+    return min(60, 60 * tokens / TOKENS_A_MINUTE)
 
 
 def _name(vendor, model):

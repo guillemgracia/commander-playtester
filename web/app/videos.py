@@ -26,7 +26,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from . import corrections, decks as dk, judge, reconstruct, stack
-from .llm import Blocked, Later, Problem
+from .llm import Blocked, Later, Problem, Slow
 
 log = logging.getLogger("videos")
 
@@ -621,11 +621,13 @@ class Videos:
         self.stage = None       # what the AI does with it
         self.reading = None     # when the AI began with the current game
         self.fetching = None    # (id, title) of the video whose transcript is on its way
+        self.again_stage = self.again_began = None      # the same for the one that is read again in parts, which happens next to it
+        self.slow = {}          # "read" or "rebuild" -> how often in a row the AI was too slow
         self.later = {}         # video -> until when it waits for a better AI model
         self.closing, self.threads = False, {}
         self.counted = {}       # service -> when its credits were last asked for
         self.asked = set()      # channels the person wants to be listed or looked at now
-        self.wakes = {"fetch": threading.Event(), "read": threading.Event()}      # reading takes minutes, so it has its own thread
+        self.wakes = {"fetch": threading.Event(), "read": threading.Event(), "rebuild": threading.Event()}      # the AI takes minutes, so nothing else waits for it
         db.run("UPDATE videos SET status='waiting' WHERE status='working'")
         for r in db.all("SELECT id FROM videos WHERE status='waiting'"):      # until 2026-12-24 a video waited before it had its transcript
             if not (self.texts / f"{r['id']}.txt").exists(): db.run("UPDATE videos SET status='listed', by_hand=1 WHERE id=?", r["id"])
@@ -808,7 +810,7 @@ class Videos:
     # ----- adding videos
 
     def resume(self):
-        for x in (self.resting, self.tired, self.empty_handed, self.later): x.clear()
+        for x in (self.resting, self.tired, self.empty_handed, self.later, self.slow): x.clear()
         self.state.update(blocked=None, until=0, fetch_blocked=None, fetch_until=0, upload_error=None, upload_after=0, again_blocked=None, again_until=0)
         self.nudge()
 
@@ -945,7 +947,7 @@ class Videos:
         for r in rows:
             r["done"] = 3 if r["passed"] is not None else (r["id"] in texts) + (r["id"] in texts and r["id"] in drafts)
             r["uploaded"] = bool(r["uploaded"])
-            if r["id"] == self.rebuilding: r.update(status="working", passed=None, done=1)
+            if r["id"] == self.rebuilding: r.update(status="working", passed=None, done=1, stage=self.again_stage, minutes=self.again_minutes())
             if r["status"] == "listed" and (self.fetching or [None])[0] == r["id"]: r["status"] = "fetching"
         return rows
 
@@ -1058,6 +1060,19 @@ class Videos:
 
     # ----- a game that did not pass
 
+    def again_minutes(self):
+        return int((time.time() - (self.again_began or time.time())) / 60)
+
+    def postpone(self, kind, video, e):
+        """This game waits, and the others go on. When the AI was too slow three times in a row, it isn't the game, so all of them wait.
+        Returns whether to go on."""
+        self.later[video["id"]] = e.until or time.time() + 3600
+        n = self.slow[kind] = self.slow.get(kind, 0) + 1 if isinstance(e, Slow) else 0
+        if n < 3: return True
+        blocked, until = ("blocked", "until") if kind == "read" else ("again_blocked", "again_until")
+        self.state.update({blocked: f"{e}, {n} times in a row", until: time.time() + min(1800 * 2 ** (n - 3), 4 * 3600)})
+        return False
+
     def rebuilt_today(self):
         day, count = self.db.get_setting("videos_rebuilt", ["", 0])
         return count if day == str(date.today()) else 0
@@ -1067,6 +1082,7 @@ class Videos:
         begun = {f.stem for f in self.halves.glob("*.json")}
         rows = [r for r in self.db.all(f"""SELECT v.*, {VERDICT} passed FROM {JUDGED} WHERE v.status IN ('review','failed','verified') AND COALESCE(v.again,'')!='done'""")
                 if (r["again"] or r["status"] == "failed" or r["passed"] == 0) and (self.texts / f"{r['id']}.txt").exists()]
+        rows = [r for r in rows if time.time() >= self.later.get(r["id"], 0)]
         free = self.rebuilt_today() < c["rebuilds"]
         rows = [r for r in rows if r["again"] or r["id"] in begun or free and not (self.rebuilder and self.rebuilder.matches.noted(f"video:{r['id']}"))]
         return min(rows, key=lambda r: (not r["again"], r["id"] not in begun, r["added"]), default=None)
@@ -1076,9 +1092,10 @@ class Videos:
         video = self.next_failed(c)
         if not video: return False
         self.state.update(again_blocked=None, again_until=0)
-        self.rebuilding, self.reading, self.stage = video["id"], time.time(), "Reading it again in parts"
+        self.rebuilding, self.reading, self.again_stage = video["id"], time.time(), "Reading it again in parts"
         try:
             status, note = self.rebuild(video, c)
+        except Later as e: return self.postpone("rebuild", video, e)
         except Blocked as e:      # a limit, or a model that has to come back. What is done so far is kept
             self.state.update(again_blocked=str(e), again_until=e.until or time.time() + 3600)
             return False
@@ -1119,13 +1136,14 @@ class Videos:
         def ask(prompt, schema):
             if self.held() == "stopped": raise Stopped
             answer = self.llm.ask("rebuild", prompt, schema, prefer=state["models"][0] if state["models"] else None)
+            self.slow.pop("rebuild", None)
             if answer.model not in state["models"]: state["models"].append(answer.model)
             return answer.data
 
         game, pieces, asked = state["game"], reconstruct.split(text), question(video, None, decks)
         for i, (lead, part) in enumerate(pieces):
             if i < state["at"]: continue
-            self.stage = f"Reading it again, part {i + 1} of {len(pieces)}"
+            self.again_stage = f"Reading it again, part {i + 1} of {len(pieces)}"
             answer = ask(reconstruct.request(asked, game, first, lead, part, know), reconstruct.schema(SCHEMA))
             n = reconstruct.few(answer, part)
             if n is not None:
@@ -1143,7 +1161,7 @@ class Videos:
         now, transcript = self.weigh(video, game, decks, c), corrections.Transcript(text)
         whole = question(video, text, decks)
         while state["rounds"] < reconstruct.ROUNDS:
-            self.stage = "Having Forge play it"
+            self.again_stage = "Having Forge play it"
             findings, tries = list(now[2]), self.rebuilder and self.rebuilder.trial(vid, now[1])
             if tries:
                 forge = reconstruct.forge_findings(tries, now[1])
@@ -1152,7 +1170,7 @@ class Videos:
                 findings += forge
             new = [f for f in findings if f["key"] not in state["told"]]
             if not any(f["worth"] for f in new): break
-            self.stage = f"Correcting what the judge and Forge found, round {state['rounds'] + 1}"
+            self.again_stage = f"Correcting what the judge and Forge found, round {state['rounds'] + 1}"
             answer = ask(corrections.request(whole, game, new[:60], deduce=True), corrections.schema(SCHEMA, deduce=True))
             better, used = corrections.apply(game, answer, transcript, deduce=reconstruct.known_cards(game))
             state.update(rounds=state["rounds"] + 1, told=[*state["told"], *(f["key"] for f in new)])
@@ -1335,14 +1353,14 @@ class Videos:
                 self.wakes[kind].clear()
 
     def step(self, kind=None):
-        """Does one piece of work, of this kind or of both. Returns whether there may be more."""
+        """Does one piece of work, of this kind or of each. Returns whether there may be more."""
         c, busy = self.config(), False
-        if kind != "read":
+        if kind in (None, "fetch"):
             self.upload_finished()
             busy = not self.held() and self.fetch_next(c)
             self.count_credits()
-        if kind != "fetch":
-            busy = self.held() != "stopped" and (self.rebuild_next(c) or self.held() != "stopped" and self.read_next(c)) or busy
+        for this, work in (("rebuild", self.rebuild_next), ("read", self.read_next)):
+            if kind in (None, this) and self.held() != "stopped": busy = work(c) or busy
         if busy: self.nudge()       # what one did may be work for the other
         return busy
 
@@ -1391,10 +1409,10 @@ class Videos:
         self.reading, self.stage = time.time(), "Reading"
         try:
             status, note = self.process(video)
+            self.slow.pop("read", None)
         except Later as e:      # the others can still be read
             self.db.run("UPDATE videos SET status='waiting', note=? WHERE id=?", str(e), video["id"])
-            self.later[video["id"]] = e.until
-            return True
+            return self.postpone("read", video, e)
         except Blocked as e:
             self.db.run("UPDATE videos SET status='waiting' WHERE id=?", video["id"])
             self.state.update(blocked=str(e), until=e.until or time.time() + 3600)
@@ -1430,10 +1448,11 @@ class Videos:
         return {**{k: self.state[k] for k in ("blocked", "fetch_blocked", "upload_error", "again_blocked")}, "searching": bool(self.asked), "services": self.services(),
                 "until": self.state["until"] if self.state["blocked"] else None, "fetch_until": self.state["fetch_until"] if self.state["fetch_blocked"] else None,
                 "hold": self.held(), "fetching": self.fetching and self.fetching[1], "daily_fixed": "daily" in self.given,
-                "stage": self.stage, "model": self.llm.using, "waiting_for_tomorrow": self.read_today() >= c["limit"], "minutes": int((time.time() - self.reading) / 60) if self.reading else 0,
+                "stage": self.stage, "model": self.llm.using.get("videos"), "waiting_for_tomorrow": self.read_today() >= c["limit"], "minutes": int((time.time() - self.reading) / 60) if self.reading else 0,
                 "daily": c["daily"], "limit": c["limit"], "read_today": self.read_today(), "channels": self.progress(c),
                 "own": len(self.games("")), "rebuilds": c["rebuilds"], "nearly_empty": len(self.nearly_empty()), "rebuilt_today": self.rebuilt_today(), "again_until": self.state["again_until"] if self.state["again_blocked"] else None,
-                "reading": self.db.one("SELECT title, id FROM videos WHERE status='working' OR id=?", self.rebuilding)}
+                "reading": self.db.one("SELECT title, id FROM videos WHERE status='working'"),
+                "rebuilding": self.rebuilding and {**(self.db.one("SELECT title, id FROM videos WHERE id=?", self.rebuilding) or {}), "stage": self.again_stage, "minutes": self.again_minutes(), "model": self.llm.using.get("rebuild")}}
 
 
 def routes(videos):

@@ -7,7 +7,7 @@ const openLists = new Map();      // the channels whose videos are shown -> how 
 
 // How far one video is: the steps it has behind it, the one it is at, and how the judge decided.
 function steps(x, v) {
-  const at = x.status === 'working' ? (v.stage?.startsWith('Correcting') ? 2 : 1) : x.status === 'fetching' ? 0 : -1, done = at >= 0 ? at : x.done;
+  const at = x.status === 'working' ? ((x.stage || v.stage)?.startsWith('Correcting') ? 2 : 1) : x.status === 'fetching' ? 0 : -1, done = at >= 0 ? at : x.done;
   const mark = i => x.status === 'failed' && i === done ? ['failed', '✕', 'failed'] : i < done ? ['done', '✓', 'done'] : i === at ? ['at', '●', 'now'] : ['', '○', 'not yet'];
   return h('ol', {class: 'vsteps wide'}, ...STEPS.map((name, i) => { const [cls, sign, said] = mark(i); return h('li', {class: cls}, h('span', {'aria-hidden': 'true'}, sign), i === 0 && x.done > 0 ? h('button', {class: 'link', onclick: () => showTranscript(x)}, name) : name, h('span', {class: 'sr'}, ', ' + said)); }),
     x.passed != null ? h('li', {class: x.passed ? 'pass' : 'nopass'}, x.passed ? 'Pass' : 'No pass') : x.status === 'skipped' ? h('li', {class: 'nopass'}, 'Not used') : null);
@@ -15,7 +15,7 @@ function steps(x, v) {
 
 function videoRow(x, v) {
   const go = action => () => act(() => api(`/videos/${x.id}/${action}`, 'POST')), idle = !['working', 'fetching'].includes(x.status);
-  const said = [x.published, x.status === 'working' && `${v.stage}, ${v.minutes} min`, x.passed && x.score === 1 && 'simple mistakes', x.note, x.uploaded && 'on GitHub'].filter(Boolean).join(' · ');
+  const said = [x.published, x.status === 'working' && `${x.stage || v.stage}, ${x.minutes ?? v.minutes} min`, x.passed && x.score === 1 && 'simple mistakes', x.note, x.uploaded && 'on GitHub'].filter(Boolean).join(' · ');
   const again = () => x.status === 'verified' ? ask('Read this game again? The current result is replaced.', 'Read again', () => api(`/videos/${x.id}/retry`, 'POST')) : go('retry')();
   return h('li', {class: ['waiting', 'listed'].includes(x.status) && !x.mine ? 'pending' : ''}, x.url ? link(x.url, x.title || x.id) : h('strong', {}, x.title || x.id), ['waiting', 'listed'].includes(x.status) && !x.mine && h('button', {class: 'link small', onclick: go('leave')}, 'Leave out'), steps(x, v), said && h('span', {class: 'small dim wide'}, said),
     idle && (x.mine || !['waiting', 'listed'].includes(x.status)) && h('div', {class: 'row'}, x.status === 'verified' && h('a', {href: '#/match/' + encodeURIComponent('video:' + x.id)}, 'Watch'),
@@ -89,10 +89,12 @@ function nowBox(v) {
   const title = v.hold === 'stopped' ? 'Stopped' : v.hold === 'paused' ? 'Paused' : v.fetch_blocked ? 'Waiting for free transcripts' : v.fetching ? 'Fetching transcripts' : v.searching ? 'Listing the channels' : off ? 'Not started' : left ? 'Fetching transcripts' : 'Watching for new videos';
   const fetch = v.hold ? (v.fetching ? `Finishing ${v.fetching}` : 'Nothing is fetched. Everything so far is kept.') : v.fetch_blocked ? `${v.fetch_blocked}. The app tries again by itself, next ${when(v.fetch_until)}.` : v.fetching || (off ? 'Start works through your channels, from their first game to today.' : left ? `${many(left, 'transcript')} to go` : 'All transcripts are here. New videos are looked for every day.');
   const ai = v.reading ? `${v.stage}: ${v.reading.title || v.reading.id}, ${v.minutes} min${v.model ? ', with ' + v.model : ''}` : v.hold === 'stopped' ? 'Stopped too' : v.blocked ? `Paused: ${v.blocked}. Tries again ${when(v.until)}.` : !read ? 'Nothing to read' : v.waiting_for_tomorrow ? `Goes on tomorrow with ${many(read, 'game')}` : `${many(read, 'game')} to read`;
+  const b = v.rebuilding, again = b ? `${b.stage}: ${b.title || b.id}, ${b.minutes} min${b.model ? ', with ' + b.model : ''}` : v.hold === 'stopped' ? 'Stopped too' : v.again_blocked ? `Paused: ${v.again_blocked}. Tries again ${when(v.again_until)}.` : 'No failed game at work';
   return h('div', {class: 'nowbox'}, h('strong', {role: 'status'}, title), h('div', {class: 'row'},
       v.hold || off ? !(off && !v.hold && v.daily_fixed) && h('button', {onclick: set('')}, v.hold === 'paused' ? 'Resume' : 'Start') : h('button', {onclick: set('paused')}, 'Pause'),
       v.hold !== 'stopped' && !(off && !v.hold) && h('button', {class: 'quiet', onclick: set('stopped')}, 'Stop')),
-    h('dl', {}, h('dt', {}, 'Transcripts'), h('dd', {}, fetch), h('dt', {}, 'AI'), h('dd', {}, ai, h('small', {class: 'dim'}, ` Read today: ${v.read_today} of ${v.limit}. Rebuilt: ${v.rebuilt_today} of ${v.rebuilds}`, v.again_blocked && h('span', {class: 'wide'}, ` · Rebuilding waits: ${v.again_blocked}. Tries again ${when(v.again_until)}.`)))),
+    h('dl', {}, h('dt', {}, 'Transcripts'), h('dd', {}, fetch), h('dt', {}, 'AI'), h('dd', {}, ai, h('small', {class: 'dim'}, ` Read today: ${v.read_today} of ${v.limit}`)),
+      h('dt', {}, 'Rebuilding'), h('dd', {}, again, h('small', {class: 'dim'}, ` Rebuilt today: ${v.rebuilt_today} of ${v.rebuilds}`))),
     v.nearly_empty > 0 && h('div', {class: 'row small'}, h('span', {}, `${many(v.nearly_empty, 'game')} came back nearly empty from the AI.`), h('button', {class: 'link', onclick: () => ask(`Read ${many(v.nearly_empty, 'nearly empty game')} again from the start? Choose a better AI model first, or the result may be the same. Their transcripts are here, so none is paid for again.`, 'Read again', () => api('/videos/nearly-empty', 'POST'))}, 'Read again')),
     h('p', {class: 'small dim'}, v.hold === 'paused' ? 'The AI and the judge go on with the transcripts that are here. Stop rests them too.' : v.hold === 'stopped' ? 'It stays stopped, also after an update, until you press Start.' : ''));
 }

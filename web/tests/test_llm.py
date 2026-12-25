@@ -174,7 +174,7 @@ def test_the_next_model_takes_over_until_the_limit_renews(web, vendor):
     with pytest.raises(llm.Blocked, match="big-1.*small"): main.llm.ask("videos", "x", SCHEMA)
     n = len(REQUESTS)
     with pytest.raises(llm.Blocked): main.llm.ask("videos", "x", SCHEMA)
-    assert len(REQUESTS) == n and main.llm.using is None
+    assert len(REQUESTS) == n and main.llm.using == {}
     web.put("/api/llm", json={"next": []})
     assert not main.llm.resting and web.get("/api/llm").json()["next"] == []
 
@@ -215,7 +215,7 @@ def test_the_gateway_picks_the_model(web, vendor, gateway):
     assert main.llm.ask("videos", "Count", SCHEMA, prefer="openrouter a/b:free") and REQUESTS[1]["model"] == "transcripts"      # so its stand-ins apply
     r = web.get("/api/llm").json()
     assert r["gateway"] == vendor + "/v1" and r["next"] == [] and r["tasks"][0]["stack"] == "GATEWAY_URL" and "sk-bf-x" not in json.dumps(r)
-    assert "gateway" not in [v["id"] for v in r["vendors"]] and main.llm.using is None
+    assert "gateway" not in [v["id"] for v in r["vendors"]] and main.llm.using == {}
 
 
 def test_the_gateway_is_asked_with_a_gap(web, vendor, gateway, monkeypatch):
@@ -228,6 +228,7 @@ def test_the_gateway_is_asked_with_a_gap(web, vendor, gateway, monkeypatch):
     assert slept == []
     main.llm.ask("videos", "x", SCHEMA)
     assert len(slept) == 1 and 29 < slept[0] <= 30
+    main.llm.free_at = 0      # nobody really slept here, so the last wait would come on top
     with pytest.raises(llm.Blocked): main.llm.ask("videos", "x" * 4000, SCHEMA)
     main.llm.ask("videos", "x", SCHEMA)
     assert 59 < slept[-1] <= 60      # a failure counts too, by the length of the text
@@ -275,3 +276,33 @@ def test_a_gateway_that_is_down_or_half_set_up(web, vendor, gateway, monkeypatch
     assert any("GATEWAY_KEY is missing" in p for p in web.get("/api/llm").json()["problems"])
     monkeypatch.setitem(main.llm.given, "gateway", "frodo:8090")
     assert not main.llm.gateway() and any("GATEWAY_URL is not used" in p for p in web.get("/api/llm").json()["problems"])
+
+
+def test_a_slow_model_is_given_up(web, vendor, gateway, monkeypatch):
+    """Whether it says nothing at all, or only sends signs of life."""
+    gate = threading.Event()
+
+    def do_POST(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for _ in range(100):
+            if gate.wait(.05): return
+            if alive:
+                try: self.wfile.write(b": still here\n\n")
+                except OSError: return
+    monkeypatch.setattr(Vendor, "do_POST", do_POST)
+    monkeypatch.setattr(llm, "SILENT", .4)
+    for alive in (False, True):
+        began = time.time()
+        with pytest.raises(llm.Slow, match="gave no answer"): main.llm.ask("videos", "x", SCHEMA)
+        assert time.time() - began < 3 and main.llm.using == {}
+    gate.set()
+
+
+def test_two_tasks_share_the_gap(monkeypatch):
+    slept = []
+    monkeypatch.setattr(llm.time, "sleep", slept.append)
+    monkeypatch.setattr(main.llm, "free_at", 0)
+    for _ in range(3): main.llm._pace(10)      # none of them has been answered yet
+    assert [round(s) for s in slept] == [10, 20]
