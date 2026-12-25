@@ -2,6 +2,8 @@
 
 One service that holds the connections to all AI models, for this app and any other. An app asks for a name that says the purpose, such as `transcripts`. The gateway decides which model answers, and takes the next one when a limit is reached. It is [Bifrost](https://github.com/maximhq/bifrost) 2.9.2 with our settings, and it runs apart from the playtester, for example on a Raspberry Pi 5.
 
+**This stack belongs to the project "Home Network"**, which looks after the gateway and the machine it runs on. This copy is what the playtester was tested with. Make changes there first.
+
 ## Install
 
 1. In Portainer, on the machine that will run it: **Stacks > Add stack**, name `llm-gateway`, and paste [docker-compose.yml](docker-compose.yml).
@@ -21,6 +23,7 @@ The first start needs the internet, because Bifrost loads its list of models fro
 ## Use
 
 - **Connect an app:** an OpenAI-compatible address, `http://<address of the machine>:8090/v1`, with the app's key as the API key and the purpose as the model.
+- **The playtester:** set `GATEWAY_URL` to `http://<address of the machine>:8090` and `GATEWAY_KEY` to the value of `PLAYTESTER_KEY`, in the variables of the playtester's stack.
 - **Another app:** make a virtual key for it on the page, with the providers and models it may use. Give each app its own key.
 - **Another purpose, or other models:** routing rules on the page. The rule `transcripts` shows how: a condition on the model name, a target, and the fallbacks in order.
 - **Another vendor:** add it with its key under the providers.

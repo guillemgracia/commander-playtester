@@ -20,6 +20,8 @@ class Vendor(BaseHTTPRequestHandler):
     def reply(self, code, data, kind="application/json"):
         self.send_response(code)
         self.send_header("Content-Type", kind)
+        self.send_header("x-bifrost-routing-info-provider", "gemini")
+        self.send_header("x-bifrost-routing-info-model", "small")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -30,6 +32,7 @@ class Vendor(BaseHTTPRequestHandler):
     def do_POST(self):
         REQUESTS.append({**json.loads(self.rfile.read(int(self.headers["Content-Length"]))), "auth": self.headers.get("Authorization")})
         code, text, end = SCRIPT.pop(0)
+        if end == "raw": return self.reply(code, text.encode(), "text/html" if text.startswith("<") else "application/json")
         if code != 200: return self.reply(code, json.dumps({"error": {"message": text}}).encode())
         chunks = [{"choices": [{"delta": {"content": c}}]} for c in text] + [{"choices": [{"delta": {}, "finish_reason": end}]},
                                                                             {"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 7}}]
@@ -68,7 +71,7 @@ def second_task(monkeypatch):
     monkeypatch.setitem(llm.TASKS, "second", "Does something else")
 
 
-@pytest.mark.parametrize("name", [k for k in llm.VENDORS if k != "custom"])
+@pytest.mark.parametrize("name", [k for k in llm.VENDORS if k not in ("custom", "gateway")])
 def test_every_vendor_answers_in_the_schema(web, vendor, name):
     use(web, name)
     SCRIPT[:] = [(200, 'Sure: ```json\n{"n": 3}\n```', "stop")]
@@ -193,3 +196,52 @@ def test_only_free_models_take_over_by_themselves(web, vendor, monkeypatch):
     r = web.get("/api/llm").json()
     assert [(x["vendor"], x["model"]) for x in r["next"]] == [("openrouter", "a/b:free"), ("claude", main.agent.model)]
     assert r["next_stack"] == "LLM_FALLBACK" and "nobody:x is not used" in r["problems"][0]
+
+
+@pytest.fixture
+def gateway(web, vendor, monkeypatch):
+    monkeypatch.setitem(main.llm.given, "gateway", vendor + "/v1")
+    monkeypatch.setitem(main.llm.stack, "gateway_key", "sk-bf-x")
+
+
+def refusal(code, said, kind=None): return (code, json.dumps({"type": kind, "error": {"message": said}}), "raw")
+
+
+def test_the_gateway_picks_the_model(web, vendor, gateway):
+    use(web, "openai")
+    SCRIPT[:] = [(200, '{"n": 3}', "stop")] * 2
+    a = main.llm.ask("videos", "Count", SCHEMA)
+    assert a.data == {"n": 3} and a.model == "gemini small" and REQUESTS[0]["model"] == "transcripts" and REQUESTS[0]["auth"] == "Bearer sk-bf-x"
+    assert main.llm.ask("videos", "Count", SCHEMA, prefer="openrouter a/b:free") and REQUESTS[1]["model"] == "openrouter/a/b:free"
+    SCRIPT[:] = [refusal(429, "Quota exceeded, retry in 39s"), (200, '{"n": 4}', "stop")]
+    assert main.llm.ask("videos", "Count", SCHEMA, prefer="gemini old").data == {"n": 4} and [r["model"] for r in REQUESTS[2:]] == ["gemini/old", "transcripts"]
+    r = web.get("/api/llm").json()
+    assert r["gateway"] == vendor + "/v1" and r["next"] == [] and r["tasks"][0]["stack"] == "GATEWAY_URL" and "sk-bf-x" not in json.dumps(r)
+    assert "gateway" not in [v["id"] for v in r["vendors"]] and main.llm.using is None
+
+
+@pytest.mark.parametrize("answer,says", [
+    (refusal(401, "virtual key is required"), "GATEWAY_KEY must be"), (refusal(403, "Model 'x' is not allowed"), "does not allow"),
+    (refusal(429, "Quota exceeded, retry in 39s"), "reached their limit"), (refusal(503, "overloaded"), "no answer from its models"),
+    (refusal(502, "all configured keys", "upstream_credentials_exhausted"), "key inside the LLM gateway"),
+    (refusal(400, "could not auto resolve a provider for the request"), 'no rule for "transcripts"'),
+    (refusal(400, "failed to get config for provider openai: not found"), "does not have the model"),
+    ((404, "<html>Not here</html>", "raw"), "Something else than"), ((502, "<html>Bad gateway</html>", "raw"), "not ready")])
+def test_a_gateway_that_cannot_answer_pauses_the_queue(web, vendor, gateway, answer, says):
+    SCRIPT[:] = [answer]
+    with pytest.raises(llm.Blocked, match=says) as e: main.llm.ask("videos", "x", SCHEMA)
+    assert type(e.value) is llm.Blocked and len(REQUESTS) == 1
+
+
+def test_a_gateway_that_is_down_or_half_set_up(web, vendor, gateway, monkeypatch):
+    SCRIPT[:] = [refusal(400, "The input token count exceeds the maximum number of tokens allowed")]
+    with pytest.raises(llm.Problem, match="too long") as e: main.llm.ask("videos", "x", SCHEMA)
+    assert type(e.value) is llm.Problem      # the game is at fault, so the others go on
+    monkeypatch.setitem(main.llm.given, "gateway", "http://127.0.0.1:9")
+    assert main.llm.gateway() == "http://127.0.0.1:9/v1"
+    with pytest.raises(llm.Blocked, match="cannot be reached at http://127.0.0.1:9/v1"): main.llm.ask("videos", "x", SCHEMA)
+    monkeypatch.setitem(main.llm.stack, "gateway_key", "")
+    with pytest.raises(llm.Blocked, match="GATEWAY_KEY"): main.llm.ask("videos", "x", SCHEMA)
+    assert any("GATEWAY_KEY is missing" in p for p in web.get("/api/llm").json()["problems"])
+    monkeypatch.setitem(main.llm.given, "gateway", "frodo:8090")
+    assert not main.llm.gateway() and any("GATEWAY_URL is not used" in p for p in web.get("/api/llm").json()["problems"])

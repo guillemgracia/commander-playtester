@@ -34,6 +34,7 @@ After a change, choose **Update the stack** in Portainer.
 | `SYNC_HOUR` | `4` | Hour of the daily reading of decks and collections |
 | `GAME_TIMEOUT_S` | `900` | Seconds after which a playtest game is stopped |
 | `VIDEO_CHANNELS`, `VIDEO_DAILY`, `VIDEO_LIMIT`, `VIDEO_TITLE_WORDS`, `VIDEO_TITLE_SKIP`, `VIDEO_MIN_PLAYS`, `VIDEO_MIN_OK`, `VIDEO_ROUNDS` | empty | The YouTube and check settings. Separate channels and words with commas; `VIDEO_DAILY` is `true` or `false` |
+| `GATEWAY_URL`, `GATEWAY_KEY` | empty | Address of your own [LLM gateway](gateway/README.md), such as `http://192.168.1.20:8090`, and the key it has for this app. The gateway then picks the model that reads transcripts, and the next three rows are not used |
 | `LLM_VENDOR`, `LLM_MODEL` | empty | The AI that reads transcripts: `claude`, `openai`, `gemini`, `openrouter`, `deepseek`, `mistral` or `custom`, and its model |
 | `LLM_FALLBACK` | empty | The models that take over when that one reaches its limit, in order: `gemini:gemini-3.8-flash, openrouter:some/model:free` |
 | `CUSTOM_LLM_URL` | empty | Address of your own AI service |
@@ -67,6 +68,7 @@ The token gives access to your plan: keep it in Portainer only. Your plan is for
 
 1. A key of at least one transcript service. Six are supported, each with a free allowance; the app moves to the next when one runs out. Don't add a payment method to those accounts, so they can't charge you.
 2. An AI model that reads the transcripts, chosen under **AI models**: Claude with the token of the deck chat, OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, or any OpenAI-compatible service, such as Ollama on the same PC. The transcript is sent to the vendor you choose. With your Claude plan, reading one game uses far more than a chat question.
+   - With `GATEWAY_URL`, the [LLM gateway](gateway/README.md) picks the model instead. Remove the variable to go back.
    - For Ollama, set `OLLAMA_CONTEXT_LENGTH` to at least 65536 and, on Linux, `OLLAMA_HOST=0.0.0.0`, then use the address `http://host.docker.internal:11434/v1`.
 3. For the upload, a GitHub [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only, with **Contents** set to read and write.
 

@@ -1,4 +1,5 @@
 # One door to all your AI models, for this app and any other. It runs Bifrost, https://github.com/maximhq/bifrost
+# The project "Home Network" owns this stack, and this is a copy: make changes there first.
 # Paste this into a Portainer stack of its own. How to set it up and use it is in README.md, next to this file.
 # Never write a key or password in this file. Set them in Portainer only.
 name: llm-gateway

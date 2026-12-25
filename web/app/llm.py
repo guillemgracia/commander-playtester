@@ -4,6 +4,9 @@ Claude runs through Claude Code, so the owner's plan works. Every other vendor i
 started and the rest copied, which also covers programs on the person's own PC such as Ollama.
 
 When the model that reads the transcripts reaches its limit, the next one of the person's list takes over until the limit renews.
+
+With GATEWAY_URL none of that is used, except for Claude in the deck chat: the app asks the gateway for a purpose, such as "transcripts",
+and the gateway decides which model answers and which one takes over. It is Bifrost, see gateway/README.md.
 """
 import asyncio
 import json
@@ -41,14 +44,17 @@ VENDORS = {     # formats: how to ask for JSON, best first
                 "cost": "Paid per use"},
     "custom": {"label": "Another service, or a model on your PC", "url": None, "site": None, "env": "CUSTOM_LLM_KEY",
                "cost": "Free on your own PC. Another service may charge"},
+    "gateway": {"label": "The LLM gateway", "url": None, "site": None, "env": "GATEWAY_KEY", "cost": "The gateway decides which model answers, and what may cost money"},
 }
+GATEWAY = "gateway"
+PURPOSES = {"videos": "transcripts"}      # what a task is called in the gateway
 CLAUDE_COST = "Counts toward your Claude plan. Paid per use with an API key"
 # Who takes over while the person has no list of their own: only models of the vendor in use that Google gives for free, each with its own daily limit
 NEXT = {"gemini": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]}
 FORMATS = ("json_schema", "json_object", None)
 SECRETS = {"claude_token": "CLAUDE_CODE_OAUTH_TOKEN", "anthropic_key": "ANTHROPIC_API_KEY", **{f"{k}_key": v["env"] for k, v in VENDORS.items()}}
 CLAUDE_KEYS = ("claude_token", "anthropic_key")
-VARIABLES = {"vendor": "LLM_VENDOR", "model": "LLM_MODEL", "custom_url": "CUSTOM_LLM_URL", "next": "LLM_FALLBACK"}      # vendor and model are for the first task
+VARIABLES = {"vendor": "LLM_VENDOR", "model": "LLM_MODEL", "custom_url": "CUSTOM_LLM_URL", "next": "LLM_FALLBACK", "gateway": "GATEWAY_URL"}      # vendor and model are for the first task
 ADDRESS = re.compile(r"https?://[^\s/]")
 NOT_CHAT = re.compile(r"embed|whisper|tts|audio|realtime|transcri|speech|image|dall-e|sora|veo|imagen|moderation|ocr|rerank|lyria|aqa", re.I)
 TOO_LONG = 2400     # seconds for one answer
@@ -111,12 +117,19 @@ class LLM:
 
     def choice(self, task):
         """(vendor, model) for a task."""
+        if self.gateway(): return GATEWAY, PURPOSES.get(task, task)
         chosen, first = self.db.get_setting("llm", {}), next(iter(TASKS))
         c = chosen.get(task) or self.fixed() or chosen.get(first)
         if task == first: c = self.fixed() or c
         if c: return c["vendor"], c["model"]
         old = self.db.get_setting("videos", {}).get("model")      # from before other vendors were on offer
         return CLAUDE, old if old in MODELS else self.agent.model
+
+    def gateway(self):
+        """The address of the gateway, or "" when the app talks to the vendors itself."""
+        url = self.given.get("gateway", "").rstrip("/")
+        if not ADDRESS.match(url): return ""
+        return url if "/" in url.split("://", 1)[1] else url + "/v1"
 
     def fixed(self):
         """The first task's choice, when the stack makes it."""
@@ -136,6 +149,7 @@ class LLM:
 
     def after(self):
         """The choices that take over from the first task's model, in order."""
+        if self.gateway(): return []
         first = self.choice(next(iter(TASKS)))
         rows = self.listed()[0] or self.db.get_setting("llm_next")
         if rows is None: rows = [{"vendor": first[0], "model": m} for m in NEXT.get(first[0], [])]
@@ -148,7 +162,7 @@ class LLM:
     def cost(self, vendor, model):
         """(whether it can cost money, in words)"""
         if vendor == "openrouter" and model.endswith(":free"): return False, "Free, up to a number of requests a day"
-        return vendor not in ("gemini", "custom") and not (vendor == CLAUDE and self.secret("claude_token")), CLAUDE_COST if vendor == CLAUDE else VENDORS[vendor]["cost"]
+        return vendor not in ("gemini", "custom", GATEWAY) and not (vendor == CLAUDE and self.secret("claude_token")), CLAUDE_COST if vendor == CLAUDE else VENDORS[vendor]["cost"]
 
     def row(self, vendor, model):
         until, why = self.resting.get((vendor, model), (0, None))
@@ -161,6 +175,8 @@ class LLM:
         if vendor and vendor != CLAUDE and vendor not in VENDORS: out.append(f"LLM_VENDOR is not used: it must be one of {', '.join([CLAUDE, *VENDORS])}")
         elif vendor and not self.fixed(): out.append("LLM_VENDOR is not used: LLM_MODEL is missing")
         elif self.given["model"] and not vendor: out.append("LLM_MODEL is not used: LLM_VENDOR is missing")
+        if self.given.get("gateway") and not self.gateway(): out.append("GATEWAY_URL is not used: it must start with http:// or https://")
+        if self.gateway() and not self.secret("gateway_key"): out.append("GATEWAY_KEY is missing: set it in Portainer to the key that the gateway has for this app")
         if url and not ADDRESS.match(url): out.append("CUSTOM_LLM_URL is not used: it must start with http:// or https://")
         return out + self.listed()[1]
 
@@ -169,6 +185,7 @@ class LLM:
         return url if ADDRESS.match(url) else ""
 
     def url(self, vendor):
+        if vendor == GATEWAY: return self.gateway()
         return VENDORS[vendor]["url"] or self.own_url() or self.db.get_setting("llm_url", "")
 
     def ready(self, vendor):
@@ -178,13 +195,13 @@ class LLM:
     def public(self):
         chosen = self.db.get_setting("llm", {})
         return {"tasks": [{"id": t, "label": label, "vendor": self.choice(t)[0], "model": self.choice(t)[1], "follows": i > 0 and t not in chosen,
-                           "stack": "LLM_VENDOR and LLM_MODEL" if i == 0 and self.fixed() else None}
+                           "stack": VARIABLES["gateway"] if self.gateway() else "LLM_VENDOR and LLM_MODEL" if i == 0 and self.fixed() else None}
                           for i, (t, label) in enumerate(TASKS.items())],
                 "first": self.row(*self.choice(next(iter(TASKS)))), "next": [self.row(r["vendor"], r["model"]) for r in self.after()],
                 "next_stack": VARIABLES["next"] if self.listed()[0] else None,
                 "vendors": [{"id": CLAUDE, "label": "Claude", "site": None, "ready": self.ready(CLAUDE), "cost": CLAUDE_COST},
-                            *({"id": k, "label": v["label"], "site": v["site"], "ready": self.ready(k), "cost": v["cost"]} for k, v in VENDORS.items())],
-                "custom_url": self.url("custom"), "custom_url_stack": VARIABLES["custom_url"] if self.own_url() else None,
+                            *({"id": k, "label": v["label"], "site": v["site"], "ready": self.ready(k), "cost": v["cost"]} for k, v in VENDORS.items() if k != GATEWAY)],
+                "gateway": self.gateway() or None, "custom_url": self.url("custom"), "custom_url_stack": VARIABLES["custom_url"] if self.own_url() else None,
                 "problems": self.problems(), "secrets": stack.public(self.db, self.stack, SECRETS)}
 
     def configure(self, body):
@@ -226,6 +243,7 @@ class LLM:
 
         `prefer` is the model of an earlier Answer: it goes first if it can, so that one game is read by one model.
         """
+        if self.gateway(): return self._through_gateway(task, prompt, schema, system, prefer)
         chain, stuck, weak = self.chain(task), [], None
         if prefer: chain.sort(key=lambda c: _name(*c) != prefer)
         for vendor, model in chain:
@@ -249,15 +267,26 @@ class LLM:
         if weak: raise Later(f"It waits for a better model, because the one that stood in failed: {weak}", until)
         raise Blocked("; ".join(dict.fromkeys(map(str, stuck))), until)
 
+    def _through_gateway(self, task, prompt, schema, system, prefer):
+        """Asks for the purpose. Only a game that is being corrected asks for its earlier model first."""
+        self.using = "the LLM gateway"
+        try:
+            if prefer and " " in prefer:
+                try: return self._ask(GATEWAY, prefer.replace(" ", "/", 1), prompt, schema, system)
+                except Blocked as e: log.info("%s cannot go on with its game: %s", prefer, e)
+            return self._ask(GATEWAY, PURPOSES.get(task, task), prompt, schema, system)
+        finally: self.using = None
+
     def _ask(self, vendor, model, prompt, schema, system):
         if not self.ready(vendor):
             raise Blocked("Reading needs your Claude account. Set CLAUDE_CODE_OAUTH_TOKEN in Portainer" if vendor == CLAUDE else f"Set {VENDORS[vendor]['env']} in Portainer"
                           if vendor != "custom" else "Add the address of your own AI service in the settings")
         if vendor == CLAUDE:
             data, usage = asyncio.run(self._claude(model, prompt, schema, system))
+            by = None
         else:
-            data, usage = self._other(vendor, model, prompt, schema, system)
-        return Answer(data, _name(vendor, model), usage)
+            data, usage, by = self._other(vendor, model, prompt, schema, system)
+        return Answer(data, by or _name(vendor, model), usage)
 
     async def _claude(self, model, prompt, schema, system):
         """Claude Code runs without any tool: it only reads and answers."""
@@ -314,10 +343,10 @@ class LLM:
                 body = {"model": model, "stream": True, "messages": [*([{"role": "system", "content": system}] if system else []), {"role": "user", "content": text}]}
                 if strict: body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}
                 elif formats[0]: body["response_format"] = {"type": formats[0]}
-                if vendor in ("openai", "gemini", "openrouter", "custom"): body["stream_options"] = {"include_usage": True}
+                if vendor in ("openai", "gemini", "openrouter", "custom", GATEWAY): body["stream_options"] = {"include_usage": True}
                 if vendor == "openrouter" and formats[0]: body["provider"] = {"require_parameters": True}
                 try:
-                    answer, spent = self._stream(vendor, body)
+                    answer, spent, by = self._stream(vendor, body)
                     break
                 except Unsupported as e:
                     if len(formats) == 1: raise Problem(f"{self._who(vendor)} refused the request: {e}") from e
@@ -325,32 +354,36 @@ class LLM:
                     formats.pop(0)
             usage = {k: usage.get(k, 0) + v for k, v in spent.items()}
             if spent.get("input") and spent["input"] < len(text) / 12:
-                raise Problem(f"{model} read only the beginning. Give it a longer context (in Ollama, set OLLAMA_CONTEXT_LENGTH) or choose another model")
+                raise Problem(f"{by or model} read only the beginning. Give it a longer context (in Ollama, set OLLAMA_CONTEXT_LENGTH) or choose another model")
             try:
                 data = json.loads(_only_json(answer))
                 jsonschema.validate(data, schema)
-                return data, usage
+                return data, usage, by
             except ValueError:
                 mistake = "it was not valid JSON"
             except jsonschema.ValidationError as e:
                 mistake = f"{e.json_path}: {e.message[:300]}"
-        raise Problem(f"{model} gave no usable answer, {mistake}. Try another model")
+        raise Problem(f"{by or model} gave no usable answer, {mistake}. Try another model")
 
     def _stream(self, vendor, body):
-        """(text, usage) of one request. Streamed, because a silent connection is cut long before a long answer is ready."""
+        """(text, usage, the model that answered if a gateway chose it) of one request. Streamed, because a silent connection is cut long before a long answer is ready."""
         who, deadline = self._who(vendor), time.time() + TOO_LONG
         for attempt in range(4):
-            parts, usage, end = [], {}, None
+            parts, usage, end, by = [], {}, None, None
             try:
                 with httpx.stream("POST", self.url(vendor) + "/chat/completions", json=body, headers=self._headers(vendor),
                                   timeout=httpx.Timeout(30, read=900)) as r:
                     if r.status_code != 200:
                         r.read()
+                        if vendor == GATEWAY: raise _gateway_failure(r.status_code, r.text, self.gateway(), body["model"])      # it has tried again already
                         wait, daily = _wait(r)
                         if r.status_code in (429, 500, 502, 503, 504, 529) and attempt < 3 and not daily:
                             time.sleep(min(wait + 1, 90) if wait is not None else 5 * 2 ** attempt)
                             continue
                         raise _failure(who, r.status_code, r.text)
+                    if vendor == GATEWAY:
+                        by = " ".join(filter(None, (r.headers.get(f"x-bifrost-routing-info-{x}") for x in ("provider", "model")))) or None
+                        if "text/event-stream" not in r.headers.get("Content-Type", ""): raise _not_a_gateway(self.gateway())
                     for line in r.iter_lines():
                         if time.time() > deadline: raise Problem(f"{who} took more than 40 minutes")
                         if not line.startswith("data:") or line[5:].strip() == "[DONE]": continue
@@ -362,15 +395,18 @@ class LLM:
                             if delta.get("refusal"): raise Problem(f"{who} declined to answer")
                             if isinstance(delta.get("content"), str): parts.append(delta["content"])
                             end = c.get("finish_reason") or end
-            except httpx.ConnectError as e:
+            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                if attempt == 3 and vendor == GATEWAY:
+                    raise Blocked(f"The LLM gateway cannot be reached at {self.gateway()}. Check that it is running, and that GATEWAY_URL has the right address and port") from e
                 if attempt == 3: raise Blocked(f"{who} cannot be reached: {e}") from e
                 time.sleep(2 ** attempt)
                 continue
             except (httpx.HTTPError, json.JSONDecodeError) as e:
+                if vendor == GATEWAY: raise Later(f"The connection to the LLM gateway broke off: {e}", time.time() + 3600) from e
                 raise Problem(f"The connection to {who} broke off: {e}") from e
             if end == "content_filter": raise Problem(f"{who} declined to answer")
             if end == "length": raise Problem(f"The answer was too long for {body['model']}. Choose a model with a larger output")
-            return "".join(parts), usage
+            return "".join(parts), usage, by
 
 
 def _name(vendor, model):
@@ -425,6 +461,26 @@ def _failure(who, code, text):
     if code == 413 or re.search(r"context.{0,20}(length|window)|too (long|many tokens)|maximum.{0,30}tokens", said, re.I): return Problem(f"This is too long for the model: {said}")
     if code in (400, 422): return Unsupported(said)
     return Problem(f"{who} answered with error {code}: {said}")
+
+
+def _not_a_gateway(url):
+    return Blocked(f"Something else than the LLM gateway answers at {url}. Check the address and port in GATEWAY_URL")
+
+
+def _gateway_failure(code, text, url, name):
+    """The exception for an answer of the gateway that isn't 200. It has asked every model it may by then, so the queue waits unless the game is at fault."""
+    try: data = json.loads(text)
+    except ValueError: data = None
+    if not isinstance(data, dict) or "error" not in data: return Blocked(f"The LLM gateway is not ready, or something in front of it failed (error {code})") if code in (502, 503, 504) else _not_a_gateway(url)
+    said, kind = _message(data), str(data.get("type"))
+    if code == 401: return Blocked("The LLM gateway does not accept the key. GATEWAY_KEY must be the key that the gateway has for this app")
+    if code == 403: return Blocked(f"The LLM gateway does not allow this app to use the model: {said}")
+    if code in (402, 429): return Blocked(f"The models of the LLM gateway have reached their limit: {said.splitlines()[0]}")
+    if kind == "upstream_credentials_exhausted": return Blocked(f"A key inside the LLM gateway is not accepted or has no credit left: {said}")
+    if "auto resolve a provider" in said: return Blocked(f'The LLM gateway has no rule for "{name}". Add a routing rule with that name to it')
+    if kind == "no_key_supports_model" or "no keys found" in said or "config for provider" in said or code == 404: return Blocked(f"The LLM gateway does not have the model of its rule: {said}")
+    if code >= 500: return Blocked(f"The LLM gateway got no answer from its models: {said}")
+    return _failure("The LLM gateway", code, text)
 
 
 def _only_json(text):

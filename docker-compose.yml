@@ -27,6 +27,7 @@ services:
       VIDEO_MIN_PLAYS: ${VIDEO_MIN_PLAYS:-}      # fewest plays in a game
       VIDEO_MIN_OK: ${VIDEO_MIN_OK:-}            # plays that must pass the checks, in %
       VIDEO_ROUNDS: ${VIDEO_ROUNDS:-}            # how often the judge may send a game back to the AI, 0 to 5
+      GATEWAY_URL: ${GATEWAY_URL:-}              # your own LLM gateway, such as http://192.168.1.20:8090. It then picks the model, and the next four are not used
       LLM_VENDOR: ${LLM_VENDOR:-}                # reads the transcripts: claude, openai, gemini, openrouter, deepseek, mistral or custom
       LLM_MODEL: ${LLM_MODEL:-}                  # the vendor's name for the model
       LLM_FALLBACK: ${LLM_FALLBACK:-}            # takes over at a limit, in this order: gemini:gemini-3.8-flash, openrouter:some/model:free
@@ -39,6 +40,7 @@ services:
       APP_PASSWORD: ${APP_PASSWORD:-}                         # empty: no password
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}   # your own Claude plan, from `claude setup-token`
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}               # or an API key, billed per use; the plan goes first
+      GATEWAY_KEY: ${GATEWAY_KEY:-}                           # the key that the LLM gateway has for this app
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
