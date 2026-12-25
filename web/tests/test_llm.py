@@ -33,6 +33,7 @@ class Vendor(BaseHTTPRequestHandler):
         REQUESTS.append({**json.loads(self.rfile.read(int(self.headers["Content-Length"]))), "auth": self.headers.get("Authorization")})
         code, text, end = SCRIPT.pop(0)
         if end == "raw": return self.reply(code, text.encode(), "text/html" if text.startswith("<") else "application/json")
+        if end == "event": return self.reply(200, b"data: " + text.encode() + b"\n\n", "text/event-stream")      # an error in the middle of an answer
         if code != 200: return self.reply(code, json.dumps({"error": {"message": text}}).encode())
         chunks = [{"choices": [{"delta": {"content": c}}]} for c in text] + [{"choices": [{"delta": {}, "finish_reason": end}]},
                                                                             {"choices": [], "usage": {"prompt_tokens": 50, "completion_tokens": 7}}]
@@ -270,6 +271,24 @@ def test_a_limit_a_day_waits_as_long_as_the_vendor_says(web, vendor, gateway, mo
     with pytest.raises(llm.Blocked, match=r"free quota is used up \(20 requests a day for gemini-x\)") as e: main.llm.ask("videos", "x", SCHEMA)
     assert e.value.daily and 17.8 * 3600 < e.value.renews - time.time() < 17.9 * 3600 and 2690 < e.value.until - time.time() <= llm.PROBE      # a fallback may work sooner
     assert [llm._asked_wait(f"Please retry in {t}") for t in ("39.5s", "2m3s", "850ms", "1h")] == [39.5, 123, 0, 3600]
+
+
+def test_requests_are_counted_and_broken_answers_wait(web, vendor, gateway, monkeypatch):
+    main.db.run("DELETE FROM requests")
+    monkeypatch.setattr(main.llm, "limits", {})
+    monkeypatch.setattr(main.llm, "free_at", 0)
+    lost = lambda said: (200, json.dumps({"error": {"message": said}}), "event")  # noqa: E731
+    SCRIPT[:] = [(200, '{"n": 3}', "stop")] * 2 + [refusal(503, "overloaded"), lost("Network connection lost."), lost("Quota exceeded for this model"), lost("maximum context length is 8")]
+    for _ in range(2): main.llm.ask("videos", "x", SCHEMA)
+    said = []
+    for _ in range(4):
+        main.llm.free_at = 0
+        with pytest.raises(llm.Problem) as e: main.llm.ask("videos", "x", SCHEMA)
+        said.append(type(e.value))
+    assert said == [llm.Blocked, llm.Broken, llm.Blocked, llm.Problem]
+    (day,) = web.get("/api/videos").json()["requests"]
+    assert [(r["rule"], r["model"], r["answered"], r["failed"], r["silent"]) for r in day["rows"]] == [("synthesis", "gemini small", 2, 0, 0), ("synthesis", "", 0, 3, 1)]
+    assert day["since"] <= time.time() < day["since"] + 86400 + 600
 
 
 def test_the_former_name_still_works(web, vendor, gateway, monkeypatch):

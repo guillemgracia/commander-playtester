@@ -93,12 +93,16 @@ function nowBox(v) {
   const waits = (why, until, renews) => why && `Paused: ${why}${renews ? ` until ${when(renews)}, and no fallback answered` : ''}. Tries again ${when(until)}.`, stopped = v.hold === 'stopped' && 'Stopped too';
   const ai = at('read', stopped || waits(v.blocked, v.until, v.renews) || (!read ? 'Nothing to read' : v.waiting_for_tomorrow ? `Goes on tomorrow with ${many(read, 'game')}` : `${many(read, 'game')} to read`));
   const check = at('check', stopped || 'Nothing to check'), again = at('rebuild', stopped || waits(v.again_blocked, v.again_until, v.again_renews) || 'No game at work');
+  // Google's free quota is counted in requests, so they are shown for each of its days.
+  const asked = v.requests.flatMap(d => { const rules = Map.groupBy(d.rows, r => r.rule), sum = (rows, k) => rows.reduce((a, r) => a + r[k], 0);
+    return [h('li', {}, h('small', {class: 'dim'}, `Since ${when(d.since)}`)), ...[...rules].map(([rule, rows]) => h('li', {}, `${rule}: `, [...rows.filter(r => r.answered).map(r => `${r.answered} answered by ${r.model}`), sum(rows, 'failed') && `${sum(rows, 'failed')} failed`, sum(rows, 'silent') && `${sum(rows, 'silent')} without an answer`].filter(Boolean).join(', ')))]; });
   return h('div', {class: 'nowbox'}, h('strong', {role: 'status'}, title), h('div', {class: 'row'},
       v.hold || off ? !(off && !v.hold && v.daily_fixed) && h('button', {onclick: set('')}, v.hold === 'paused' ? 'Resume' : 'Start') : h('button', {onclick: set('paused')}, 'Pause'),
       v.hold !== 'stopped' && !(off && !v.hold) && h('button', {class: 'quiet', onclick: set('stopped')}, 'Stop')),
     h('dl', {}, h('dt', {}, 'Transcripts'), h('dd', {}, fetch), h('dt', {}, 'AI reading'), h('dd', {}, ai, h('small', {class: 'dim'}, ` Today: ${v.read_today} of ${v.limit}`)),
       h('dt', {}, 'Checks'), h('dd', {}, check, h('small', {class: 'dim'}, ' Judge and Forge, without AI')),
-      h('dt', {}, 'Rebuilding'), h('dd', {}, again, h('small', {class: 'dim'}, ` Today: ${v.rebuilt_today} of ${v.rebuilds}`))),
+      h('dt', {}, 'Rebuilding'), h('dd', {}, again, h('small', {class: 'dim'}, ` Today: ${v.rebuilt_today} of ${v.rebuilds}`)),
+      asked.length > 0 && h('dt', {}, 'AI requests'), asked.length > 0 && h('dd', {}, h('ul', {class: 'atwork'}, ...asked), h('small', {class: 'dim'}, "Counted by Google's day. When a model fails inside the gateway and the next one answers, the app only sees the answer, so a quota can be used up sooner than these numbers say."))),
     v.nearly_empty > 0 && h('div', {class: 'row small'}, h('span', {}, `${many(v.nearly_empty, 'game')} came back nearly empty from the AI.`), h('button', {class: 'link', onclick: () => ask(`Read ${many(v.nearly_empty, 'nearly empty game')} again from the start? Choose a better AI model first, or the result may be the same. Their transcripts are here, so none is paid for again.`, 'Read again', () => api('/videos/nearly-empty', 'POST'))}, 'Read again')),
     h('p', {class: 'small dim'}, v.hold === 'paused' ? 'The AI and the judge go on with the transcripts that are here. Stop rests them too.' : v.hold === 'stopped' ? 'It stays stopped, also after an update, until you press Start.' : ''));
 }

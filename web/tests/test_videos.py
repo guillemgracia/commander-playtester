@@ -790,6 +790,45 @@ def test_one_game_tries_after_a_limit(web, vids, monkeypatch):
     assert out == [True] * 3 and vids.read_today() == 4
 
 
+def test_a_broken_answer_waits_longer_each_time(web, vids, monkeypatch):
+    queue(vids, "a")
+    monkeypatch.setattr(main.llm, "ask", lambda *_, **kw: (_ for _ in ()).throw(llm.Broken("lost")))
+    waits = []
+    for _ in range(3):
+        vids.later.clear()
+        assert v.Videos.step(vids, "read")
+        waits.append(round((vids.later["a" * 11] - time.time()) / 600))
+    assert waits == [1, 3, 9] and vids.db.one("SELECT status FROM videos")["status"] == "waiting" and not vids.state["blocked"] and vids.read_today() == 0
+
+
+def test_one_ai_alone_does_not_drop_a_likely_game(web, vids, monkeypatch):
+    queue(vids, "ab")
+    asked = []
+    monkeypatch.setattr(main.llm, "ask", lambda _, prompt, *a, **kw: asked.append(GAME_TALK + "a" in prompt) or llm.Answer({**game(), "is_commander_game": False, "why": "a deck tech"}, "weak"))
+    row = lambda i: vids.db.one("SELECT * FROM videos WHERE id=?", i * 11)  # noqa: E731
+    assert v.Videos.step(vids, "read") and row("a")["status"] == "waiting" and "read by weak" in row("a")["note"] and vids.read_today() == 1
+    assert v.Videos.step(vids, "read") and not v.Videos.step(vids, "read") and asked == [True, False]      # not before the quota renews
+    vids.db.run("UPDATE videos SET refuted=1")
+    queue(vids, "c")
+    vids.db.run("UPDATE videos SET added=9 WHERE id=?", "c" * 11)
+    asked.clear()
+    for _ in range(2): v.Videos.step(vids, "read")
+    assert asked == [False, True] and row("a")["status"] == "skipped" and row("c")["status"] == "waiting"      # after the others, and then it is final
+
+
+def test_what_broke_off_is_taken_back(web, vids):
+    queue(vids, "abcd")
+    for i, status, note in (("a", "failed", "The LLM gateway stopped with an error: Network connection lost."), ("b", "failed", "This is too long for the model"),
+                            ("c", "skipped", "Not a Commander game: a deck tech"), ("d", "review", "only 9 plays; reading it again in parts did not help: The connection to X broke off: y")):
+        vids.db.run("UPDATE videos SET status=?, note=?, again='done' WHERE id=?", status, note, i * 11)
+    vids.db.set_setting("videos_taken_back", None)
+    vids.take_back()
+    vids.take_back()
+    rows = {r["id"][0]: r for r in vids.db.all("SELECT * FROM videos")}
+    assert {i: r["status"] for i, r in rows.items()} == {"a": "waiting", "b": "failed", "c": "waiting", "d": "review"}
+    assert rows["c"]["refuted"] > time.time() and rows["d"]["again"] is None and rows["a"]["refuted"] is None
+
+
 def test_only_so_many_threads_work(web, vids, monkeypatch):
     ran = []
     monkeypatch.setattr(vids, "step", lambda kind: ran.append(threading.current_thread().name))

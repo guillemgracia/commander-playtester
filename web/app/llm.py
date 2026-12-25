@@ -99,6 +99,12 @@ class Slow(Later):
         super().__init__(text, time.time() + 1800)
 
 
+class Broken(Later):
+    """The answer broke off, or the vendor failed while it answered. That says nothing about the game."""
+    def __init__(self, text):
+        super().__init__(text, time.time() + 600)
+
+
 @dataclass
 class Answer:
     data: dict
@@ -402,9 +408,14 @@ class LLM:
                 spent = {}
                 gap, read = _gap(len(text) / 4), True
                 if vendor == GATEWAY: self._pace(gap)
+                how, by = "failed", None
                 try:
                     answer, spent, by = self._stream(vendor, body)
+                    how = "answered"
                     break
+                except (Slow, Broken):
+                    how = "silent"
+                    raise
                 except Unsupported as e:
                     if len(formats) == 1: raise Problem(f"{self._who(vendor)} refused the request: {e}") from e
                     log.info("%s %s does not take %s: %s", vendor, model, formats[0], e)
@@ -413,6 +424,7 @@ class LLM:
                     read = False
                     raise
                 finally:
+                    if read: self.tally(model if vendor == GATEWAY else vendor, by or ("" if vendor == GATEWAY else model), how)
                     if vendor == GATEWAY:
                         with self.pacing:
                             if not read: self.free_at -= gap
@@ -430,6 +442,17 @@ class LLM:
             except jsonschema.ValidationError as e:
                 mistake = f"{e.json_path}: {e.message[:300]}"
         raise Problem(f"{by or model} gave no usable answer, {mistake}. Try another model")
+
+    def tally(self, rule, model, how):
+        """Counts a request for its day, which ends when Google's free quota renews. Without an answer the gateway doesn't say which model it was."""
+        day = int(renewal())
+        self.db.run(f"INSERT INTO requests(day, rule, model, {how}) VALUES(?,?,?,1) ON CONFLICT(day, rule, model) DO UPDATE SET {how}={how}+1", day, rule, model)
+
+    def tallied(self):
+        """The counts of today and yesterday: [{"since", "rows"}], the newest first."""
+        day = int(renewal())
+        rows = self.db.all("SELECT * FROM requests WHERE day>? ORDER BY rule, answered DESC, model", day - 2 * 86400 - 7200)
+        return [{"since": d - 86400 - 300, "rows": [r for r in rows if r["day"] == d]} for d in sorted({r["day"] for r in rows}, reverse=True)]
 
     def _stream(self, vendor, body):
         """(text, usage, the model that answered if a gateway chose it) of one request. Streamed, because a silent connection is cut long before a long answer is ready."""
@@ -456,7 +479,7 @@ class LLM:
                         if time.time() > heard + SILENT: raise Slow(f"{who} gave no answer for {SILENT // 60} minutes")
                         if not line.startswith("data:") or line[5:].strip() == "[DONE]": continue
                         chunk = json.loads(line[5:])
-                        if chunk.get("error"): raise Problem(f"{who} stopped with an error: {_message(chunk)}")
+                        if chunk.get("error"): raise _stopped(who, chunk, vendor == GATEWAY)
                         if u := chunk.get("usage"): usage = {"input": u.get("prompt_tokens") or 0, "output": u.get("completion_tokens") or 0}
                         for c in chunk.get("choices") or []:
                             delta = c.get("delta") or {}
@@ -473,11 +496,19 @@ class LLM:
                 continue
             except httpx.ReadTimeout as e: raise Slow(f"{who} gave no answer for {SILENT // 60} minutes") from e
             except (httpx.HTTPError, json.JSONDecodeError) as e:
-                if vendor == GATEWAY: raise Later(f"The connection to the LLM gateway broke off: {e}", time.time() + 3600) from e
-                raise Problem(f"The connection to {who} broke off: {e}") from e
+                raise Broken(f"The connection to {who} broke off: {e}") from e
             if end == "content_filter": raise Problem(f"{who} declined to answer")
             if end == "length": raise Problem(f"The answer was too long for {body['model']}. Choose a model with a larger output")
             return "".join(parts), usage, by
+
+
+def _stopped(who, chunk, gateway):
+    """The exception for an error in the middle of an answer. Only a few kinds are about the request; a lost connection or an overload is over some time later."""
+    said = _message(chunk)
+    if re.search(r"context.{0,20}(length|window)|too (long|many tokens)|maximum.{0,30}tokens|safety|content.?(filter|policy)|prohibited|declined", said, re.I):
+        return Problem(f"{who} stopped with an error: {said}")
+    if gateway and re.search(r"quota|rate.?limit|RESOURCE_EXHAUSTED|too many requests", json.dumps(chunk), re.I): return _gateway_failure(429, json.dumps(chunk), "", "")
+    return Broken(f"{who} stopped with an error: {said}")
 
 
 def _gap(tokens):
@@ -508,11 +539,11 @@ def _limit(who, text, said):
     kind = ("requests" if any("Request" in i for i in ids) else "tokens") + (" a day" if daily else " a minute")
     until = time.time() + 60
     if daily:      # they renew at midnight in California: 8:00 UTC, or 7:00 in summer
-        until = _renewal()
+        until = renewal()
     return Blocked(f"{who}'s {'free ' if any('FreeTier' in i for i in ids) else ''}limit{f' of {most[1]}' if most else ''} {kind} is used up{f' for {model[1]}' if model else ''}", until)
 
 
-def _renewal():
+def renewal():
     """When Google's daily limits renew: midnight in California, which is 8:00 UTC, or 7:00 in summer."""
     until = time.time() // 86400 * 86400 + 8 * 3600 + 300
     return until if until > time.time() else until + 86400
@@ -569,7 +600,7 @@ def _gateway_failure(code, text, url, name):
         google, daily = re.search(r"free_tier|generativelanguage|RESOURCE_EXHAUSTED|PerDay", text), asked > 3600 or re.search(r"per.?day|daily", text, re.I)
         if daily and google:
             most, model = re.search(r"limit: (\d+)", text), re.search(r"model: ([\w.-]+)", text)
-            return Limit("Google's free quota is used up" + (f" ({most[1]} requests a day{f' for {model[1]}' if model else ' per model'})" if most else ""), True, asked + 60 if asked > 3600 else _renewal() - time.time())
+            return Limit("Google's free quota is used up" + (f" ({most[1]} requests a day{f' for {model[1]}' if model else ' per model'})" if most else ""), True, asked + 60 if asked > 3600 else renewal() - time.time())
         if daily: return Limit(f"The models of the LLM gateway have reached their limit: {said.splitlines()[0]}", True, asked)
         return Limit(f"The models of the LLM gateway have reached their limit: {said.splitlines()[0]}", False, max(after / 1000, asked))
     if kind == "upstream_credentials_exhausted": return Blocked(f"A key inside the LLM gateway is not accepted or has no credit left: {said}")

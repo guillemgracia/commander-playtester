@@ -27,7 +27,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from . import corrections, decks as dk, judge, reconstruct, stack
-from .llm import Blocked, Later, Problem, Slow
+from .llm import Blocked, Broken, Later, Problem, Slow, renewal
 
 log = logging.getLogger("videos")
 
@@ -656,6 +656,7 @@ class Videos:
         self.halves = folder / "rebuilding"      # and the ones that are being read again in parts
         self.rebuilder = rebuilder       # has Forge try them
         self.work = {}                   # video -> what is done with it now: {"kind", "stage", "began", "thread"}. While a game is rebuilt its status stays as it was, so nothing is lost when that breaks off
+        self.breaks = {}                 # game -> how often its answer broke off
         self.settled = {}                # games whose missing check by Forge was made up for
         self.taking = threading.RLock()  # two threads must not take the same game
         self.checking = threading.Lock() # the card service is asked by one thread at a time
@@ -681,6 +682,7 @@ class Videos:
         self.better_words()
         self.second_chance()
         self.check_again()
+        self.take_back()
         self.sort()
         llm.on_change.append(self.resume)
 
@@ -738,6 +740,23 @@ class Videos:
                                     "old": {"made": old["made"], "note": r["note"], "check": {k: old["check"][k] for k in ("judge", "rebuilt") if k in old["check"]}}})
             self.db.run("UPDATE videos SET status='waiting' WHERE id=?", r["id"])
         self.db.set_setting("videos_checks", CHECKS)
+
+    def take_back(self):
+        """Once, for 2026-12-25: videos that failed because a connection broke, and the ones that a single AI, perhaps a weak one, took for something else."""
+        if self.db.get_setting("videos_taken_back"): return
+        for r in self.db.all("SELECT id, status, note FROM videos WHERE status IN ('failed','review') AND (note LIKE '%stopped with an error:%' OR note LIKE '%broke off:%')"):
+            if not (self.texts / f"{r['id']}.txt").exists(): continue
+            if r["status"] == "failed": self.db.run("UPDATE videos SET status='waiting', note=NULL, again=NULL WHERE id=?", r["id"])
+            else: self.db.run("UPDATE videos SET again=NULL WHERE id=? AND again='done'", r["id"])      # its rebuild broke off
+        for r in self.db.all("SELECT id, title, note FROM videos WHERE status='skipped' AND note LIKE 'Not a Commander game%' AND manual=0 AND by_hand=0"):
+            text = self.texts / f"{r['id']}.txt"
+            if text.exists() and looks_like_game(text.read_text(encoding="utf-8"), r["title"]):
+                self.db.run("UPDATE videos SET status='waiting', note=?, refuted=? WHERE id=?", self.doubted(r["note"]), renewal(), r["id"])
+        self.db.set_setting("videos_taken_back", 1)
+
+    @staticmethod
+    def doubted(note):
+        return f"{note}. One AI said so, so another reading decides later"
 
     def settle(self):
         """Forge plays every game that passed once more after an update. This looks at what it said of the ones that it could not check before."""
@@ -1120,7 +1139,11 @@ class Videos:
         text = (self.texts / f"{video['id']}.txt").read_text(encoding="utf-8")
         with self.checking: decks = linked_decks(video["description"])
         answer = self.ask_ai("read", question(video, text, decks), SCHEMA)
-        if not answer.data["is_commander_game"]: return "skipped", "Not a Commander game" + (f": {answer.data['why']}" if answer.data["why"] else "")
+        if not answer.data["is_commander_game"]:
+            note = "Not a Commander game" + (f": {answer.data['why']}" if answer.data["why"] else "") + f" (read by {answer.model})"
+            if video["manual"] or video["by_hand"] or video["refuted"]: return "skipped", note
+            self.db.run("UPDATE videos SET refuted=? WHERE id=?", renewal(), video["id"])      # its title and its words speak for a game, and a weak model may have stood in
+            return "waiting", self.doubted(note)
         self.save_draft(self.drafts / f"{video['id']}.json", {"game": answer.data, "model": answer.model})
         return "waiting", None
 
@@ -1158,6 +1181,9 @@ class Videos:
         """This game waits, and the others go on. When the AI was too slow three times in a row, it isn't the game, so all of them wait.
         Requests that were on their way together count once. Returns whether to go on."""
         self.later[video["id"]] = e.until or time.time() + 3600
+        if isinstance(e, Broken):      # longer each time, or a game whose answers always break would use up the requests
+            n = self.breaks[video["id"]] = self.breaks.get(video["id"], 0) + 1
+            self.later[video["id"]] = time.time() + min(600 * 3 ** (n - 1), 86400)
         if not isinstance(e, Slow): return True
         with self.taking:
             n, since = self.slow.get(kind, (0, 0))
@@ -1443,7 +1469,7 @@ class Videos:
         for folder in (self.matches, self.review, self.drafts, self.halves):
             (folder / f"{vid}.json").unlink(missing_ok=True)
         status = "waiting" if (self.texts / f"{vid}.txt").exists() else "listed"
-        self.db.run("UPDATE videos SET status=?, note=NULL, uploaded=0, by_hand=1, again=NULL WHERE id=? AND status!='working'", status, vid)
+        self.db.run("UPDATE videos SET status=?, note=NULL, uploaded=0, by_hand=1, again=NULL, refuted=NULL WHERE id=? AND status!='working'", status, vid)
         self.resume()
 
     def nearly_empty(self):
@@ -1580,12 +1606,12 @@ class Videos:
         if self.rests("read"): return []
         drafts, free = {f.stem for f in self.drafts.glob("*.json")}, self.read_today() < c["limit"]
         return [r for r in self.db.all("SELECT * FROM videos WHERE status='waiting'")
-                if r["id"] not in drafts and time.time() >= self.later.get(r["id"], 0) and (r["manual"] or r["by_hand"] or free)]
+                if r["id"] not in drafts and time.time() >= max(self.later.get(r["id"], 0), r["refuted"] or 0) and (r["manual"] or r["by_hand"] or free)]
 
     def read_next(self, c):
         """Has the AI read the next transcript. Its answer is a draft, which check_next() takes."""
         def choose():
-            video = min(self.readable(c), key=lambda r: (-r["manual"], -r["by_hand"], not has_word(SERIES, r["title"]), r["added"]), default=None)
+            video = min(self.readable(c), key=lambda r: (-r["manual"], -r["by_hand"], bool(r["refuted"]) and not has_word(SERIES, r["title"]), not has_word(SERIES, r["title"]), r["added"]), default=None)
             if not video: return None
             self.db.run("UPDATE videos SET status='working', note=NULL WHERE id=?", video["id"])
             video["counts"] = not video["manual"] and not video["by_hand"]
@@ -1605,9 +1631,10 @@ class Videos:
     def do(self, kind, video, work):
         """Does the work on a game that was taken, and stores how it ended. Returns whether there may be more."""
         if not video: return False
-        status, note, more = "waiting", None, True
+        status, note, more, answered = "waiting", None, True, False
         try:
             status, note = work(video)
+            answered = True
         except Later as e:      # the others can still be read
             note, more = str(e), self.postpone(kind, video, e)
         except Blocked as e:
@@ -1620,7 +1647,7 @@ class Videos:
             status, note = "failed", f"Something went wrong: {e}"
         finally:
             with self.taking:
-                if kind == "read" and video["counts"] and status == "waiting" and not (self.drafts / f"{video['id']}.json").exists(): self.count("videos_read", -1)      # it was not read
+                if kind == "read" and video["counts"] and status == "waiting" and not answered and not (self.drafts / f"{video['id']}.json").exists(): self.count("videos_read", -1)      # it was not read
                 self.db.run("UPDATE videos SET status=?, note=? WHERE id=?", status, note, video["id"])
                 self.work.pop(video["id"])
         return more
@@ -1646,7 +1673,7 @@ class Videos:
                 "hold": self.held(), "fetching": self.fetching and self.fetching[1], "daily_fixed": "daily" in self.given,
                 "daily": c["daily"], "limit": c["limit"], "read_today": self.read_today(), "waiting_for_tomorrow": self.read_today() >= c["limit"], "channels": self.progress(c),
                 "own": len(self.games("")), "rebuilds": c["rebuilds"], "nearly_empty": len(self.nearly_empty()), "rebuilt_today": self.rebuilt_today(), "again_until": self.state["again_until"] if self.state["again_blocked"] else None,
-                "renews": self.state["renews"], "again_renews": self.state["again_renews"], "work": self.at_work(), "parallel": c["parallel"]}
+                "renews": self.state["renews"], "again_renews": self.state["again_renews"], "requests": self.llm.tallied(), "work": self.at_work(), "parallel": c["parallel"]}
 
 
 def routes(videos):

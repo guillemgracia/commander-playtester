@@ -112,7 +112,17 @@ CREATE TABLE IF NOT EXISTS videos(       -- transcripts of recorded games, see v
   detailed INTEGER NOT NULL DEFAULT 0,   -- its description was asked for, which costs a credit
   score INTEGER,                   -- the judge's, when the game was read
   empty TEXT,                      -- the transcript services that found nothing, separated by spaces
-  again TEXT                       -- the second, careful reading of a game that did not pass: asked | done
+  again TEXT,                      -- the second, careful reading of a game that did not pass: asked | done
+  refuted REAL                     -- an AI said that it is no Commander game, and from this time on another one may say so too
+);
+CREATE TABLE IF NOT EXISTS requests(     -- what the app asked its AI models
+  day INTEGER NOT NULL,            -- when it ends: Google's free quota renews then
+  rule TEXT NOT NULL,              -- the name that the gateway was asked for, or the vendor
+  model TEXT NOT NULL,             -- the one that answered, empty when none did
+  answered INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,     -- an error came back
+  silent INTEGER NOT NULL DEFAULT 0,     -- no answer in time, or it broke off
+  PRIMARY KEY(day, rule, model)
 );
 CREATE TABLE IF NOT EXISTS channels(     -- how far each YouTube channel is listed
   name TEXT PRIMARY KEY,           -- as written in the settings
@@ -154,7 +164,7 @@ class DB:
             self.con.execute("ALTER TABLE decks ADD COLUMN my_bracket INTEGER")
         columns = [r["name"] for r in self.con.execute("PRAGMA table_info(videos)")]
         for name, kind in {"source": "TEXT", "place": "INTEGER", "seconds": "INTEGER", "by_hand": "INTEGER NOT NULL DEFAULT 0",
-                           "detailed": "INTEGER NOT NULL DEFAULT 0", "score": "INTEGER", "empty": "TEXT", "again": "TEXT"}.items():
+                           "detailed": "INTEGER NOT NULL DEFAULT 0", "score": "INTEGER", "empty": "TEXT", "again": "TEXT", "refuted": "REAL"}.items():
             if name not in columns: self.con.execute(f"ALTER TABLE videos ADD COLUMN {name} {kind}")
         if self.one("SELECT 1 FROM sqlite_master WHERE name='collection_before'"):
             if self.get_setting("username"):
